@@ -504,7 +504,13 @@ def main():
     if not acquire_lock():
         return
 
-    asyncio.run(database.init_db())
+    # ВАЖНО для Python 3.13:
+    # создаём и устанавливаем новый событийный цикл, потому что asyncio.run()
+    # закрывает цикл, а run_polling() в Python 3.13 не создаёт его сам.
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    loop.run_until_complete(database.init_db())
     run_health_server()
 
     app = Application.builder().token(TELEGRAM_TOKEN).build()
