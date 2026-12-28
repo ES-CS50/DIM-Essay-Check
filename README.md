@@ -1,55 +1,54 @@
 # DİM Essay Bot
 
-Telegram-бот для проверки одного абзаца (минимум 100 слов) по критериям DİM 2027.
-Принимает текст и фото, объясняет на выбранном языке, ведёт прогресс и метрики.
+A Telegram bot that checks a single paragraph (minimum 100 words) according to the official DİM 2027 English graduation exam criteria. Accepts text and photos, explains results in the user's language, tracks progress and metrics.
 
 ---
 
-## Что умеет бот
+## What the bot does
 
-- Принимает тему и эссе текстом или фото (включая рукописный текст).
-- Оценивает по официальным критериям DİM: A (0–1), B (0–2), C (0–1), D (0–1), итог из 5.
-- Каскадные правила считаются в коде: A=0 → итог 0; B=0 → C и D не оцениваются; <70 слов → A=0.
-- Объяснения на языке пользователя (Azərbaycan dili / Русский / English). Тема и эссе всегда на английском.
-- Хранит историю проверок в SQLite. Показывает прогресс: первый балл, последний балл, разница, % улучшения.
-- Команда `/stats` (только для админа из `ADMIN_IDS`) — сводка по всем пользователям.
-- Кнопка «Поддержать» с реквизитами из переменных окружения (Kapital Bank и ABB).
+- Accepts the topic and the essay as text or as a photo (including handwritten text).
+- Scores by official DİM criteria: A (0–1), B (0–2), C (0–1), D (0–1), total out of 5.
+- Cascade rules are enforced in code: A=0 → total 0; B=0 → C and D not assessed; <70 words → A=0.
+- Explanations in the user's chosen language (Azərbaycan dili / Русский / English). Topic and essay are always in English.
+- Stores submission history in SQLite. Shows progress: first score, last score, difference, % improvement.
+- Admin command `/stats` (only for IDs in `ADMIN_IDS`) — summary of all users.
+- Donate button with card details from environment variables (Kapital Bank and ABB).
 
 ---
 
-## 1. Получить ключи
+## 1. Get your keys
 
-### Telegram-бот (токен)
+### Telegram bot token
 
-1. Открой Telegram → найди **@BotFather** (с синей галочкой).
-2. Нажми **Start**.
-3. Отправь `/newbot`.
-4. Придумай имя (например, `DIM Essay Checker`).
-5. Придумай username, обязательно заканчивающийся на `bot` (например, `dim_essay_check_bot`).
-6. Скопируй токен вида `123456789:ABCdef...` — это твой `TELEGRAM_TOKEN`.
+1. Open Telegram → find **@BotFather** (with a blue checkmark).
+2. Press **Start**.
+3. Send `/newbot`.
+4. Choose a name (e.g. `DIM Essay Checker`).
+5. Choose a username ending in `bot` (e.g. `dim_essay_check_bot`).
+6. Copy the token like `123456789:ABCdef...` — this is your `TELEGRAM_TOKEN`.
 
-### Gemini API (бесплатно)
+### Gemini API key (free)
 
-1. Зайди на https://aistudio.google.com/api-keys
-2. Войди в Google-аккаунт.
-3. Нажми **Create API key**.
-4. Скопируй ключ — это твой `GEMINI_API_KEY`.
+1. Go to https://aistudio.google.com/api-keys
+2. Sign in with your Google account.
+3. Click **Create API key**.
+4. Copy the key — this is your `GEMINI_API_KEY`.
 
-> Бесплатный тариф Gemini: примерно 15 запросов в минуту и 1500 в день. Для класса этого более чем достаточно.
+> Gemini free tier: ~15 requests per minute and ~1500 per day. More than enough for a classroom.
 
-### Твой Telegram ID (для админ-команды /stats)
+### Your Telegram ID (for `/stats`)
 
-1. Напиши в Telegram боту **@userinfobot**.
-2. Он пришлёт число (например, `123456789`). Это твой `ADMIN_IDS`.
+1. Message **@userinfobot** on Telegram.
+2. It returns a number (e.g. `123456789`). This is your `ADMIN_IDS`.
 
-Если хочешь, чтобы `/stats` могли смотреть несколько человек, перечисли ID через запятую:
+If you want several admins, list IDs separated by commas:
 `ADMIN_IDS=123456789,987654321`
 
 ---
 
-## 2. Загрузить файлы на GitHub
+## 2. Upload files to GitHub
 
-Создай репозиторий на https://github.com/new (тип **Public**) и загрузи в корень все файлы:
+Create a repository at https://github.com/new (type **Public**) and upload all files to the root:
 
 - `essay_bot.py`
 - `database.py`
@@ -61,84 +60,84 @@ Telegram-бот для проверки одного абзаца (миниму�
 - `render.yaml`
 - `README.md`
 
-**Не загружай файл `.env`!** Ключи и токены хранятся только в переменных окружения на Render.
+**Do NOT upload `.env`!** Keys and tokens live only in Render environment variables.
 
-### Как загрузить файл через сайт GitHub
+### How to upload via the GitHub website
 
-1. На странице репозитория нажми **Add file → Create new file**.
-2. Введи точное имя файла (например, `essay_bot.py`).
-3. Вставь содержимое файла.
-4. Нажми **Commit new file**.
-5. Повтори для каждого файла.
+1. On the repository page click **Add file → Create new file**.
+2. Type the exact filename (e.g. `essay_bot.py`).
+3. Paste the file content.
+4. Click **Commit new file**.
+5. Repeat for each file.
 
-### Важно для Windows
+### Note for Windows users
 
-Файлы, начинающиеся с точки (`.env`, `.gitignore`, `.python-version`), при скачивании могут потерять точку. Если у тебя на компьютере они называются `env`, `gitignore`, `python-version` — переименуй обратно, добавив точку в начале. На GitHub имя файла **обязательно** должно начинаться с точки.
+Files starting with a dot (`.env`, `.gitignore`, `.python-version`) may lose the dot when downloaded. If on your computer they are named `env`, `gitignore`, `python-version` — rename them back by adding the dot at the start. On GitHub the filename **must** start with a dot.
 
 ---
 
-## 3. Настроить Render
+## 3. Deploy on Render
 
-1. Зарегистрируйся на https://render.com (проще всего через GitHub).
-2. Нажми **New + → Web Service**.
-3. Подключи свой репозиторий.
-4. Заполни поля:
+1. Sign up at https://render.com (GitHub login is easiest).
+2. Click **New + → Web Service**.
+3. Connect your repository.
+4. Fill in:
    - **Name:** `dim-essay-bot`
    - **Runtime:** Python 3
    - **Build Command:** `pip install -r requirements.txt`
    - **Start Command:** `python essay_bot.py`
    - **Instance Type:** Free
-5. Прокрути до **Environment Variables** и добавь по одной:
+5. Scroll to **Environment Variables** and add one by one:
 
    | Key | Value |
    |---|---|
-   | `TELEGRAM_TOKEN` | токен от BotFather |
-   | `GEMINI_API_KEY` | ключ из Google AI Studio |
-   | `ADMIN_IDS` | твой ID из @userinfobot |
-   | `DONATE_KAPITAL` | номер карты Kapital Bank (можно пусто) |
-   | `DONATE_ABB` | номер карты ABB (можно пусто) |
+   | `TELEGRAM_TOKEN` | token from BotFather |
+   | `GEMINI_API_KEY` | key from Google AI Studio |
+   | `ADMIN_IDS` | your ID from @userinfobot |
+   | `DONATE_KAPITAL` | Kapital Bank card number (can be empty) |
+   | `DONATE_ABB` | ABB card number (can be empty) |
 
-6. Нажми **Create Web Service**.
-7. Render начнёт собирать и запускать бота. Смотри вкладку **Logs** — там должно появиться `Bot started`.
+6. Click **Create Web Service**.
+7. Render starts building and launching the bot. Watch the **Logs** tab — you should see `Bot started`.
 
-> Если `DONATE_KAPITAL` и `DONATE_ABB` оставить пустыми, кнопка «Поддержать» просто напишет «Реквизиты пока не настроены» — бот не сломается.
+> If `DONATE_KAPITAL` and `DONATE_ABB` are empty, the Donate button just says "not configured" — the bot does not break.
 
 ---
 
-## 4. Не дать Render заснуть (бесплатно)
+## 4. Keep Render awake (free)
 
-Render Free засыпает после 15 минут без запросов. Решение — бесплатный сервис cron-job.org.
+Render Free sleeps after 15 minutes of inactivity. Use a free cron pinger.
 
-1. Зарегистрируйся на https://cron-job.org.
-2. Нажми **Create cronjob**.
-3. Заполни:
+1. Sign up at https://cron-job.org.
+2. Click **Create cronjob**.
+3. Fill in:
    - **Title:** `Keep Render Awake`
-   - **URL:** ссылка твоего сервиса на Render (вида `https://dim-essay-bot.onrender.com`)
+   - **URL:** your Render service URL (e.g. `https://dim-essay-bot.onrender.com`)
    - **Schedule:** Every 10 minutes
-4. Нажми **Create**.
+4. Click **Create**.
 
-Теперь каждые 10 минут cron-job.org «пинает» бота, и он не засыпает.
-
----
-
-## 5. Как проверить, что всё работает
-
-1. Открой своего бота в Telegram, нажми **Start**.
-2. Выбери язык объяснений.
-3. Пришли тему (текстом или фото).
-4. Пришли эссе (текстом или фото).
-5. Получи разбор и балл.
-6. Под результатом нажми **«Поддержать»** — увидишь реквизиты (если заполнены) или сообщение «пока не настроены».
-7. Напиши `/stats` — увидишь статистику (только если твой ID в `ADMIN_IDS`).
+Now cron-job.org pings the bot every 10 minutes and it stays awake.
 
 ---
 
-## 6. Где смотреть ошибки (логи)
+## 5. Verify that everything works
 
-Зайди в Render → свой сервис → вкладка **Logs**. Там видны все сообщения и traceback ошибок. Если что-то не работает, первым делом открой Logs и скопируй последние 10–20 строк.
+1. Open your bot in Telegram, press **Start**.
+2. Choose the explanation language.
+3. Send the topic (text or photo).
+4. Send the essay (text or photo).
+5. Receive the score and feedback.
+6. Below the result press **«Поддержать»** — you will see card details (if set) or a "not configured" message.
+7. Send `/stats` — you will see statistics (only if your ID is in `ADMIN_IDS`).
 
 ---
 
-## 7. Важно: должен работать ровно один экземпляр
+## 6. Where to see errors (logs)
 
-Если запущены два экземпляра бота (например, локально на компьютере и одновременно на Render, или два сервиса на Render), Telegram вернёт ошибку:
+Open Render → your service → **Logs** tab. All messages and error tracebacks appear there. If something is broken, open Logs first and copy the last 10–20 lines.
+
+---
+
+## 7. Important: only one instance may run
+
+If two bot instances run at the same time (for example, locally on your computer AND on Render, or two Render services), Telegram returns:
