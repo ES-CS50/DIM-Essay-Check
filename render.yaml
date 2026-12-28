@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: dim-essay-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python essay_bot.py
+    envVars:
+      - key: TELEGRAM_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      - key: DONATE_KAPITAL
+        sync: false
+      - key: DONATE_ABB
+        sync: false
