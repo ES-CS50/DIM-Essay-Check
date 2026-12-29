@@ -35,9 +35,14 @@ async def init_db():
                 score_c REAL,
                 score_d REAL,
                 word_count INTEGER,
+                model_used TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        cur = await db.execute("PRAGMA table_info(submissions)")
+        scols = {r[1] for r in await cur.fetchall()}
+        if "model_used" not in scols:
+            await db.execute("ALTER TABLE submissions ADD COLUMN model_used TEXT")
         await db.commit()
 
 
@@ -54,7 +59,6 @@ async def save_user(user_id, username, first_name):
 
 
 async def set_language(user_id, lang):
-    # Пункт 4 ревью: UPSERT, чтобы пользователь не застревал после очистки базы
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute("""
             INSERT INTO users (user_id, language)
@@ -81,7 +85,6 @@ async def get_state(user_id):
 
 
 async def set_state(user_id, state, topic):
-    # Пункт 4 ревью: UPSERT вместо UPDATE
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute("""
             INSERT INTO users (user_id, state, current_topic)
@@ -93,16 +96,16 @@ async def set_state(user_id, state, topic):
         await db.commit()
 
 
-async def save_submission(user_id, topic, essay, scores, word_count):
+async def save_submission(user_id, topic, essay, scores, word_count, model_used=None):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute("""
             INSERT INTO submissions
-            (user_id, topic, essay, score_total, score_a, score_b, score_c, score_d, word_count)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (user_id, topic, essay, score_total, score_a, score_b, score_c, score_d, word_count, model_used)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             user_id, topic, essay,
             scores["total"], scores["a"], scores["b"], scores["c"], scores["d"],
-            word_count
+            word_count, model_used
         ))
         await db.commit()
 
