@@ -330,11 +330,15 @@ async def get_content_text(update, context, lang):
 
 
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # Защита от редактированных сообщений / системных update без message
+    if not update.message:
+        return
+
     uid = update.effective_user.id
     txt = (update.message.text or "").strip()
-    low = txt.lower()
 
-    if "поддержать" in low or "dəstək" in low or "donate" in low:
+    # Пункт 5 ревью: только точный текст кнопки, а не слово "donate" в эссе
+    if txt == "❤️ Поддержать / Dəstək / Donate":
         lang = await database.get_language(uid)
         await show_donate(update, lang, edit=False)
         return
