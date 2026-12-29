@@ -11,18 +11,17 @@ async def init_db():
                 username TEXT,
                 first_name TEXT,
                 language TEXT DEFAULT 'ru',
-                state TEXT DEFAULT 'waiting_topic',
+                state TEXT DEFAULT 'choose_lang',
                 current_topic TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        cursor = await db.execute("PRAGMA table_info(users)")
-        cols = {row[1] for row in await cursor.fetchall()}
+        cur = await db.execute("PRAGMA table_info(users)")
+        cols = {r[1] for r in await cur.fetchall()}
         if "state" not in cols:
-            await db.execute("ALTER TABLE users ADD COLUMN state TEXT DEFAULT 'waiting_topic'")
+            await db.execute("ALTER TABLE users ADD COLUMN state TEXT DEFAULT 'choose_lang'")
         if "current_topic" not in cols:
             await db.execute("ALTER TABLE users ADD COLUMN current_topic TEXT")
-
         await db.execute("""
             CREATE TABLE IF NOT EXISTS submissions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -35,59 +34,56 @@ async def init_db():
                 score_c REAL,
                 score_d REAL,
                 word_count INTEGER,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY(user_id) REFERENCES users(user_id)
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
         await db.commit()
 
 
-async def save_user(user_id: int, username: str | None, first_name: str | None):
+async def save_user(user_id, username, first_name):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute("""
-            INSERT INTO users (user_id, username, first_name, state, current_topic)
-            VALUES (?, ?, ?, 'waiting_topic', NULL)
+            INSERT INTO users (user_id, username, first_name, state)
+            VALUES (?, ?, ?, 'choose_lang')
             ON CONFLICT(user_id) DO UPDATE SET
-                username = excluded.username,
-                first_name = excluded.first_name
+                username=excluded.username,
+                first_name=excluded.first_name
         """, (user_id, username, first_name))
         await db.commit()
 
 
-async def set_language(user_id: int, language: str):
+async def set_language(user_id, lang):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
-        await db.execute("UPDATE users SET language = ? WHERE user_id = ?", (language, user_id))
+        await db.execute("UPDATE users SET language=? WHERE user_id=?", (lang, user_id))
         await db.commit()
 
 
-async def get_language(user_id: int) -> str:
+async def get_language(user_id):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
-        cursor = await db.execute("SELECT language FROM users WHERE user_id = ?", (user_id,))
-        row = await cursor.fetchone()
-        return row[0] if row and row[0] else "ru"
+        cur = await db.execute("SELECT language FROM users WHERE user_id=?", (user_id,))
+        r = await cur.fetchone()
+        return r[0] if r and r[0] else "ru"
 
 
-async def get_state(user_id: int) -> tuple[str, str | None]:
+async def get_state(user_id):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
-        cursor = await db.execute(
-            "SELECT state, current_topic FROM users WHERE user_id = ?", (user_id,)
-        )
-        row = await cursor.fetchone()
-        if not row:
-            return "waiting_topic", None
-        return (row[0] or "waiting_topic"), row[1]
+        cur = await db.execute("SELECT state, current_topic FROM users WHERE user_id=?", (user_id,))
+        r = await cur.fetchone()
+        if not r:
+            return "choose_lang", None
+        return (r[0] or "choose_lang"), r[1]
 
 
-async def set_state(user_id: int, state: str, current_topic: str | None):
+async def set_state(user_id, state, topic):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute(
-            "UPDATE users SET state = ?, current_topic = ? WHERE user_id = ?",
-            (state, current_topic, user_id)
+            "UPDATE users SET state=?, current_topic=? WHERE user_id=?",
+            (state, topic, user_id)
         )
         await db.commit()
 
 
-async def save_submission(user_id: int, topic: str, essay: str, scores: dict, word_count: int):
+async def save_submission(user_id, topic, essay, scores, word_count):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute("""
             INSERT INTO submissions
@@ -101,87 +97,69 @@ async def save_submission(user_id: int, topic: str, essay: str, scores: dict, wo
         await db.commit()
 
 
-async def get_user_metrics(user_id: int) -> dict | None:
+async def get_user_metrics(user_id):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
-        cursor = await db.execute(
-            "SELECT score_total FROM submissions WHERE user_id = ? ORDER BY id ASC",
+        cur = await db.execute(
+            "SELECT score_total FROM submissions WHERE user_id=? ORDER BY id ASC",
             (user_id,)
         )
-        rows = await cursor.fetchall()
+        rows = await cur.fetchall()
         if not rows:
             return None
         first = float(rows[0][0])
         last = float(rows[-1][0])
         diff = round(last - first, 2)
-        percent = round((diff / first * 100), 1) if first > 0 else 0.0
-        return {
-            "first": first, "last": last, "diff": diff,
-            "percent": percent, "count": len(rows),
-        }
+        pct = round(diff / first * 100, 1) if first > 0 else 0.0
+        return {"first": first, "last": last, "diff": diff, "percent": pct, "count": len(rows)}
 
 
-async def get_admin_stats() -> dict:
+async def get_admin_stats():
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
-        cursor = await db.execute("SELECT COUNT(*) FROM users")
-        total_users = (await cursor.fetchone())[0]
+        cur = await db.execute("SELECT COUNT(*) FROM users")
+        users = (await cur.fetchone())[0]
+        cur = await db.execute("SELECT COUNT(*) FROM submissions")
+        checks = (await cur.fetchone())[0]
+        cur = await db.execute("SELECT user_id, score_total FROM submissions ORDER BY user_id, id")
+        rows = await cur.fetchall()
 
-        cursor = await db.execute("SELECT COUNT(*) FROM submissions")
-        total_checks = (await cursor.fetchone())[0]
+    firsts, lasts, counts = {}, {}, {}
+    for uid, sc in rows:
+        sc = float(sc)
+        if uid not in firsts:
+            firsts[uid] = sc
+        lasts[uid] = sc
+        counts[uid] = counts.get(uid, 0) + 1
 
-        cursor = await db.execute("""
-            SELECT user_id, score_total FROM submissions ORDER BY user_id, id
-        """)
-        rows = await cursor.fetchall()
+    imps = []
+    for uid in firsts:
+        if counts[uid] >= 2:
+            diff = lasts[uid] - firsts[uid]
+            pct = diff / firsts[uid] * 100 if firsts[uid] > 0 else 0
+            imps.append((firsts[uid], lasts[uid], round(diff, 2), round(pct, 1)))
 
-        firsts, lasts, counts = {}, {}, {}
-        for user_id, score in rows:
-            score = float(score)
-            if user_id not in firsts:
-                firsts[user_id] = score
-            lasts[user_id] = score
-            counts[user_id] = counts.get(user_id, 0) + 1
+    def avg(idx):
+        return round(sum(x[idx] for x in imps) / len(imps), 2) if imps else 0
 
-        improvements = []
-        for uid in firsts:
-            if counts[uid] >= 2:
-                diff = lasts[uid] - firsts[uid]
-                pct = (diff / firsts[uid] * 100) if firsts[uid] > 0 else 0
-                improvements.append({
-                    "first": firsts[uid], "last": lasts[uid],
-                    "diff": round(diff, 2), "pct": round(pct, 1),
-                    "checks": counts[uid],
-                })
-
-        avg_first = round(sum(i["first"] for i in improvements) / len(improvements), 2) if improvements else 0
-        avg_last = round(sum(i["last"] for i in improvements) / len(improvements), 2) if improvements else 0
-        avg_diff = round(sum(i["diff"] for i in improvements) / len(improvements), 2) if improvements else 0
-        avg_pct = round(sum(i["pct"] for i in improvements) / len(improvements), 1) if improvements else 0
-
-        return {
-            "total_users": total_users,
-            "total_checks": total_checks,
-            "active_with_progress": len(improvements),
-            "avg_first": avg_first,
-            "avg_last": avg_last,
-            "avg_diff": avg_diff,
-            "avg_pct": avg_pct,
-            "improved": sum(1 for i in improvements if i["diff"] > 0),
-            "worsened": sum(1 for i in improvements if i["diff"] < 0),
-            "stayed": sum(1 for i in improvements if i["diff"] == 0),
-        }
+    return {
+        "users": users,
+        "checks": checks,
+        "with_progress": len(imps),
+        "avg_first": avg(0),
+        "avg_last": avg(1),
+        "avg_diff": avg(2),
+        "avg_pct": avg(3),
+        "improved": sum(1 for x in imps if x[2] > 0),
+        "worsened": sum(1 for x in imps if x[2] < 0),
+        "stayed": sum(1 for x in imps if x[2] == 0),
+    }
 
 
-async def get_recent_users(limit: int = 10) -> list[dict]:
+async def get_recent_users(limit=10):
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
-        cursor = await db.execute("""
+        cur = await db.execute("""
             SELECT u.user_id, u.username, u.first_name,
-                   (SELECT COUNT(*) FROM submissions s WHERE s.user_id = u.user_id) as checks
-            FROM users u
-            ORDER BY u.created_at DESC
-            LIMIT ?
+                   (SELECT COUNT(*) FROM submissions s WHERE s.user_id=u.user_id)
+            FROM users u ORDER BY u.created_at DESC LIMIT ?
         """, (limit,))
-        rows = await cursor.fetchall()
-        return [
-            {"user_id": r[0], "username": r[1], "first_name": r[2], "checks": r[3]}
-            for r in rows
-        ]
+        rows = await cur.fetchall()
+    return [{"user_id": r[0], "username": r[1], "first_name": r[2], "checks": r[3]} for r in rows]
