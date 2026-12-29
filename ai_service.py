@@ -4,6 +4,9 @@ import logging
 import re
 import httpx
 
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
 logger = logging.getLogger(__name__)
 
 SYSTEM_INSTRUCTION = """
@@ -50,8 +53,6 @@ Return ONLY valid JSON:
 }
 """
 
-# Актуальные модели (декабрь 2026).
-# gemini-3.5-flash-lite — официальная замена gemini-2.5-flash.
 FALLBACK_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
@@ -75,8 +76,11 @@ class GeminiRESTClient:
         self._models = None
         self.last_error = None
 
+    def _headers(self):
+        # Пункт 2 ревью: ключ передаём только в заголовке, не в URL
+        return {"x-goog-api-key": self.api_key}
+
     def _is_bad_model(self, name: str) -> bool:
-        """Исключаем TTS, аудио, image-generation и прочие неподходящие модели."""
         low = name.lower()
         bad_markers = ("tts", "audio", "speech", "image-generation", "live")
         return any(marker in low for marker in bad_markers)
@@ -88,7 +92,7 @@ class GeminiRESTClient:
         try:
             r = httpx.get(
                 f"{self.base}/models",
-                params={"key": self.api_key},
+                headers=self._headers(),
                 timeout=httpx.Timeout(15.0, connect=8.0),
             )
             if r.status_code == 200:
@@ -106,7 +110,6 @@ class GeminiRESTClient:
                         continue
                     names.append(name)
 
-                # Приоритет: flash-lite, потом flash, потом остальные.
                 def score(n):
                     low = n.lower()
                     if "3.5-flash-lite" in low:
@@ -122,7 +125,6 @@ class GeminiRESTClient:
                     return 5
 
                 ordered = sorted(set(names), key=score)
-                # Добавляем fallback-модели в конец, если их нет в списке.
                 for m in FALLBACK_MODELS:
                     if m not in ordered:
                         ordered.append(m)
@@ -145,7 +147,7 @@ class GeminiRESTClient:
         url = f"{self.base}/models/{model}:generateContent"
         return httpx.post(
             url,
-            params={"key": self.api_key},
+            headers=self._headers(),
             json=payload,
             timeout=httpx.Timeout(25.0, connect=10.0),
         )
@@ -190,6 +192,10 @@ class GeminiRESTClient:
                         or "unauthenticated" in low
                     ):
                         raise AIServiceError(f"Проблема с ключом/доступом Gemini: HTTP {r.status_code} {body}")
+
+                    if "modality" in low or "not enabled" in low:
+                        logger.warning("Model %s cannot handle this input type, trying next", model)
+                        continue
 
                 if r.status_code == 404:
                     logger.warning("Model %s not found (404), trying next", model)
