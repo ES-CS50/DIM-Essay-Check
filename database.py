@@ -4,16 +4,25 @@ DB_PATH = "essay_bot.db"
 
 
 async def init_db():
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 user_id INTEGER PRIMARY KEY,
                 username TEXT,
                 first_name TEXT,
                 language TEXT DEFAULT 'ru',
+                state TEXT DEFAULT 'waiting_topic',
+                current_topic TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        cursor = await db.execute("PRAGMA table_info(users)")
+        cols = {row[1] for row in await cursor.fetchall()}
+        if "state" not in cols:
+            await db.execute("ALTER TABLE users ADD COLUMN state TEXT DEFAULT 'waiting_topic'")
+        if "current_topic" not in cols:
+            await db.execute("ALTER TABLE users ADD COLUMN current_topic TEXT")
+
         await db.execute("""
             CREATE TABLE IF NOT EXISTS submissions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,10 +43,10 @@ async def init_db():
 
 
 async def save_user(user_id: int, username: str | None, first_name: str | None):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute("""
-            INSERT INTO users (user_id, username, first_name)
-            VALUES (?, ?, ?)
+            INSERT INTO users (user_id, username, first_name, state, current_topic)
+            VALUES (?, ?, ?, 'waiting_topic', NULL)
             ON CONFLICT(user_id) DO UPDATE SET
                 username = excluded.username,
                 first_name = excluded.first_name
@@ -46,20 +55,40 @@ async def save_user(user_id: int, username: str | None, first_name: str | None):
 
 
 async def set_language(user_id: int, language: str):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute("UPDATE users SET language = ? WHERE user_id = ?", (language, user_id))
         await db.commit()
 
 
 async def get_language(user_id: int) -> str:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         cursor = await db.execute("SELECT language FROM users WHERE user_id = ?", (user_id,))
         row = await cursor.fetchone()
-        return row[0] if row else "ru"
+        return row[0] if row and row[0] else "ru"
+
+
+async def get_state(user_id: int) -> tuple[str, str | None]:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        cursor = await db.execute(
+            "SELECT state, current_topic FROM users WHERE user_id = ?", (user_id,)
+        )
+        row = await cursor.fetchone()
+        if not row:
+            return "waiting_topic", None
+        return (row[0] or "waiting_topic"), row[1]
+
+
+async def set_state(user_id: int, state: str, current_topic: str | None):
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        await db.execute(
+            "UPDATE users SET state = ?, current_topic = ? WHERE user_id = ?",
+            (state, current_topic, user_id)
+        )
+        await db.commit()
 
 
 async def save_submission(user_id: int, topic: str, essay: str, scores: dict, word_count: int):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         await db.execute("""
             INSERT INTO submissions
             (user_id, topic, essay, score_total, score_a, score_b, score_c, score_d, word_count)
@@ -73,7 +102,7 @@ async def save_submission(user_id: int, topic: str, essay: str, scores: dict, wo
 
 
 async def get_user_metrics(user_id: int) -> dict | None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         cursor = await db.execute(
             "SELECT score_total FROM submissions WHERE user_id = ? ORDER BY id ASC",
             (user_id,)
@@ -81,8 +110,8 @@ async def get_user_metrics(user_id: int) -> dict | None:
         rows = await cursor.fetchall()
         if not rows:
             return None
-        first = rows[0][0]
-        last = rows[-1][0]
+        first = float(rows[0][0])
+        last = float(rows[-1][0])
         diff = round(last - first, 2)
         percent = round((diff / first * 100), 1) if first > 0 else 0.0
         return {
@@ -92,8 +121,7 @@ async def get_user_metrics(user_id: int) -> dict | None:
 
 
 async def get_admin_stats() -> dict:
-    """Полная сводка по всем пользователям — для команды /stats."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         cursor = await db.execute("SELECT COUNT(*) FROM users")
         total_users = (await cursor.fetchone())[0]
 
@@ -107,6 +135,7 @@ async def get_admin_stats() -> dict:
 
         firsts, lasts, counts = {}, {}, {}
         for user_id, score in rows:
+            score = float(score)
             if user_id not in firsts:
                 firsts[user_id] = score
             lasts[user_id] = score
@@ -143,7 +172,7 @@ async def get_admin_stats() -> dict:
 
 
 async def get_recent_users(limit: int = 10) -> list[dict]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
         cursor = await db.execute("""
             SELECT u.user_id, u.username, u.first_name,
                    (SELECT COUNT(*) FROM submissions s WHERE s.user_id = u.user_id) as checks
