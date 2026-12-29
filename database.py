@@ -13,15 +13,21 @@ async def init_db():
                 language TEXT DEFAULT 'ru',
                 state TEXT DEFAULT 'choose_lang',
                 current_topic TEXT,
+                pending_kind TEXT,
+                pending_text TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
         cur = await db.execute("PRAGMA table_info(users)")
         cols = {r[1] for r in await cur.fetchall()}
-        if "state" not in cols:
-            await db.execute("ALTER TABLE users ADD COLUMN state TEXT DEFAULT 'choose_lang'")
-        if "current_topic" not in cols:
-            await db.execute("ALTER TABLE users ADD COLUMN current_topic TEXT")
+        for col, ddl in (
+            ("state", "ALTER TABLE users ADD COLUMN state TEXT DEFAULT 'choose_lang'"),
+            ("current_topic", "ALTER TABLE users ADD COLUMN current_topic TEXT"),
+            ("pending_kind", "ALTER TABLE users ADD COLUMN pending_kind TEXT"),
+            ("pending_text", "ALTER TABLE users ADD COLUMN pending_text TEXT"),
+        ):
+            if col not in cols:
+                await db.execute(ddl)
 
         await db.execute("""
             CREATE TABLE IF NOT EXISTS submissions (
@@ -92,6 +98,45 @@ async def set_state(user_id, state, topic):
             ON CONFLICT(user_id) DO UPDATE SET
                 state = excluded.state,
                 current_topic = excluded.current_topic
+        """, (user_id, state, topic))
+        await db.commit()
+
+
+async def get_confirm_data(user_id):
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        cur = await db.execute(
+            "SELECT state, current_topic, pending_text, pending_kind FROM users WHERE user_id=?",
+            (user_id,)
+        )
+        r = await cur.fetchone()
+        if not r:
+            return "choose_lang", None, None, None
+        return (r[0] or "choose_lang"), r[1], r[2], r[3]
+
+
+async def set_pending(user_id, kind, text):
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        await db.execute("""
+            INSERT INTO users (user_id, state, pending_kind, pending_text)
+            VALUES (?, 'confirm_ocr', ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                state = 'confirm_ocr',
+                pending_kind = excluded.pending_kind,
+                pending_text = excluded.pending_text
+        """, (user_id, kind, text))
+        await db.commit()
+
+
+async def clear_pending(user_id, state, topic):
+    async with aiosqlite.connect(DB_PATH, timeout=30) as db:
+        await db.execute("""
+            INSERT INTO users (user_id, state, current_topic, pending_kind, pending_text)
+            VALUES (?, ?, ?, NULL, NULL)
+            ON CONFLICT(user_id) DO UPDATE SET
+                state = excluded.state,
+                current_topic = excluded.current_topic,
+                pending_kind = NULL,
+                pending_text = NULL
         """, (user_id, state, topic))
         await db.commit()
 
