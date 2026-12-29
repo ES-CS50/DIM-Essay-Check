@@ -1,12 +1,10 @@
+import base64
 import json
 import logging
 import re
-from google import genai
-from google.genai import types
+import httpx
 
 logger = logging.getLogger(__name__)
-
-MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
 
 SYSTEM_INSTRUCTION = """
 You are an official DİM (State Examination Center of Azerbaijan) writing assessor for the 2027 English graduation exam.
@@ -24,86 +22,183 @@ B. Content and logic (0 / 1 / 2):
    0 = does not meet 1-point requirement.
 
 C. Grammar (0 / 0.5 / 1):
-   1 = varied grammatical forms and structures (simple AND complex) used correctly.
-   0.5 = mostly simple/template/unfinished sentences; errors sometimes obscure meaning.
-   0 = very hard to build sentences; text looks like a word list.
+   1 = varied grammatical forms and structures used correctly.
+   0.5 = mostly simple/unfinished sentences; errors sometimes obscure meaning.
+   0 = very hard to build sentences.
 
 D. Vocabulary (0 / 0.5 / 1):
-   1 = rich topic vocabulary, synonyms/paraphrase, no repetition.
+   1 = rich topic vocabulary, synonyms, no repetition.
    0.5 = adequate vocabulary, some repetition.
-   0 = poor vocabulary, inappropriate repetition.
+   0 = poor vocabulary.
 
-Cascade rules (code also enforces):
-- If A = 0, B/C/D not assessed, total = 0.
-- If B = 0, C and D not assessed.
-
-Return ONLY valid JSON with exactly these keys:
+Return ONLY valid JSON:
 {
-  "score_a": 0 | 0.5 | 1,
-  "score_b": 0 | 1 | 2,
-  "score_c": 0 | 0.5 | 1,
-  "score_d": 0 | 0.5 | 1,
+  "score_a": 0|0.5|1,
+  "score_b": 0|1|2,
+  "score_c": 0|0.5|1,
+  "score_d": 0|0.5|1,
   "structure": {
     "topic_sentence": true/false,
     "two_supporting_ideas": true/false,
     "both_sides": true/false,
     "concluding_sentence": true/false
   },
-  "strengths": "2-4 concrete strengths",
-  "problems": "2-4 concrete problems with examples from text",
-  "advice": "2-4 concrete tips",
-  "improved_first_sentence": "a better version of the first sentence"
+  "strengths": "...",
+  "problems": "...",
+  "advice": "...",
+  "improved_first_sentence": "..."
 }
 """
 
+FALLBACK_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-flash-latest",
+]
 
-class GeminiClient:
-    def __init__(self, api_key):
-        self.client = genai.Client(api_key=api_key)
+TINY_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
 
-    def _try_models(self, contents, *, system_instruction=None, json_mode=False, max_output=2048):
-        last_err = None
-        for model in MODELS:
-            for use_thinking_zero in (True, False):
-                kwargs = {"max_output_tokens": max_output}
-                if system_instruction:
-                    kwargs["system_instruction"] = system_instruction
-                if json_mode:
-                    kwargs["response_mime_type"] = "application/json"
-                if use_thinking_zero:
-                    try:
-                        kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-                    except Exception:
-                        continue
-                try:
-                    config = types.GenerateContentConfig(**kwargs)
-                except Exception:
+
+class AIServiceError(Exception):
+    pass
+
+
+class GeminiRESTClient:
+    def __init__(self, api_key: str):
+        self.api_key = (api_key or "").strip()
+        self.base = "https://generativelanguage.googleapis.com/v1beta"
+        self._models = None
+        self.last_error = None
+
+    def list_models(self):
+        if self._models is not None:
+            return self._models
+        models = list(FALLBACK_MODELS)
+        try:
+            r = httpx.get(
+                f"{self.base}/models",
+                params={"key": self.api_key},
+                timeout=30,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                names = []
+                for m in data.get("models", []):
+                    name = m.get("name", "").replace("models/", "")
+                    methods = m.get("supportedGenerationMethods", [])
+                    if "generateContent" in methods and "gemini" in name:
+                        names.append(name)
+                flash = [n for n in names if "flash" in n]
+
+                def score(n):
+                    if n == "gemini-2.5-flash":
+                        return 0
+                    if "2.5-flash" in n:
+                        return 1
+                    if "2.0-flash" in n:
+                        return 2
+                    if "1.5-flash" in n:
+                        return 3
+                    if "flash-latest" in n:
+                        return 4
+                    return 5
+
+                ordered = sorted(flash, key=score)
+                ordered += [n for n in names if n not in ordered and n not in ordered]
+                for m in ordered:
+                    if m not in models:
+                        models.insert(0, m)
+                models = ordered + [m for m in FALLBACK_MODELS if m not in ordered]
+            else:
+                logger.warning("List models HTTP %s: %s", r.status_code, r.text[:300])
+        except Exception as e:
+            logger.warning("List models failed: %s", e)
+        self._models = models
+        return self._models
+
+    def _post_one(self, model, parts, json_mode, max_tokens):
+        payload = {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"maxOutputTokens": max_tokens},
+        }
+        if json_mode:
+            payload["generationConfig"]["responseMimeType"] = "application/json"
+        url = f"{self.base}/models/{model}:generateContent"
+        return httpx.post(
+            url,
+            params={"key": self.api_key},
+            json=payload,
+            timeout=90,
+        )
+
+    def generate(self, parts, *, json_mode=False, max_tokens=2048):
+        if not self.api_key:
+            raise AIServiceError("GEMINI_API_KEY пустой")
+        models = self.list_models()
+        errors = []
+        for model in models[:8]:
+            try:
+                r = self._post_one(model, parts, json_mode, max_tokens)
+                if json_mode and r.status_code == 400 and "responseMimeType" in r.text:
+                    r = self._post_one(model, parts, False, max_tokens)
+                if r.status_code == 200:
+                    data = r.json()
+                    cands = data.get("candidates") or []
+                    if cands:
+                        parts_out = cands[0].get("content", {}).get("parts", [])
+                        text = "".join(p.get("text", "") for p in parts_out).strip()
+                        if text:
+                            return text
+                    pf = data.get("promptFeedback", {})
+                    errors.append(f"{model}: empty/blocked {pf}")
                     continue
-                try:
-                    logger.info("Gemini try model=%s thinking_zero=%s", model, use_thinking_zero)
-                    resp = self.client.models.generate_content(
-                        model=model, contents=contents, config=config
-                    )
-                    text = getattr(resp, "text", None)
-                    if text and text.strip():
-                        return text
-                    last_err = ValueError("Empty response")
-                except Exception as e:
-                    if isinstance(e, (TypeError, AttributeError, NameError)):
-                        raise
-                    logger.warning("Gemini error model=%s: %s", model, e)
-                    last_err = e
-                    err = str(e).lower()
-                    if "400" in err and "thinking" in err:
-                        continue
-                    if any(x in err for x in ("404", "429", "403", "quota", "invalid_argument")):
-                        break
-        raise last_err or RuntimeError("All Gemini models failed")
+                body = r.text[:500]
+                errors.append(f"{model}: HTTP {r.status_code} {body}")
+                low = body.lower()
+                if r.status_code in (400, 401, 403) and ("api key" in low or "api_key" in low):
+                    raise AIServiceError(f"Проблема с ключом Gemini: HTTP {r.status_code} {body}")
+                if r.status_code in (404, 429):
+                    continue
+                continue
+            except AIServiceError:
+                raise
+            except Exception as e:
+                errors.append(f"{model}: {type(e).__name__}: {e}")
+                continue
+        self.last_error = " | ".join(errors[-4:]) or "Unknown Gemini error"
+        raise AIServiceError(self.last_error)
+
+    def debug_text(self):
+        text = self.generate(
+            [{"text": "Reply with exactly one word: OK"}],
+            json_mode=False,
+            max_tokens=20,
+        )
+        return text
+
+    def debug_image(self):
+        text = self.generate(
+            [
+                {"text": "This is a multimodal test image. Reply with exactly one word: OK"},
+                {
+                    "inlineData": {
+                        "mimeType": "image/png",
+                        "data": TINY_PNG_B64,
+                    }
+                },
+            ],
+            json_mode=False,
+            max_tokens=20,
+        )
+        return text
 
 
 def parse_json_robust(text):
     if not text:
-        raise ValueError("Empty JSON")
+        raise ValueError("Empty text from AI")
     s = text.strip()
     s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.I)
     s = re.sub(r"\s*```$", "", s)
@@ -119,7 +214,7 @@ def parse_json_robust(text):
         d = json.loads(cand)
         if isinstance(d, dict):
             return d
-    raise ValueError(f"Cannot parse JSON: {text[:200]}")
+    raise ValueError(f"Cannot parse JSON. AI returned: {text[:300]}")
 
 
 def normalize_result(d):
@@ -129,6 +224,7 @@ def normalize_result(d):
         if isinstance(v, list):
             return "; ".join(str(x) for x in v)
         return str(v)
+
     st = d.get("structure") if isinstance(d.get("structure"), dict) else {}
     return {
         "score_a": d.get("score_a", 0),
@@ -149,20 +245,30 @@ def normalize_result(d):
 
 
 def evaluate_essay(client, topic, essay, lang_label):
-    prompt = (
-        f"Write all explanations (strengths, problems, advice, improved first sentence) in {lang_label}.\n"
-        f"Topic and essay are in English.\n\nTOPIC:\n{topic}\n\nESSAY:\n{essay}"
+    full_prompt = (
+        SYSTEM_INSTRUCTION
+        + "\n\nWrite all explanations (strengths, problems, advice, improved first sentence) in "
+        + lang_label
+        + ".\nTopic and essay are in English.\n\nTOPIC:\n"
+        + topic
+        + "\n\nESSAY:\n"
+        + essay
     )
-    text = client._try_models(
-        [prompt], system_instruction=SYSTEM_INSTRUCTION, json_mode=True, max_output=2048
-    )
+    text = client.generate([{"text": full_prompt}], json_mode=True, max_tokens=2048)
     return normalize_result(parse_json_robust(text))
 
 
 def ocr_image(client, image_bytes, mime_type):
-    prompt = "Extract all text from this image verbatim. Return only extracted text, nothing else."
-    part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type or "image/jpeg")
-    text = client._try_models([prompt, part], max_output=1500)
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    mime = mime_type or "image/jpeg"
+    text = client.generate(
+        [
+            {"text": "Extract ALL text from this image verbatim. Return ONLY the extracted text, nothing else."},
+            {"inlineData": {"mimeType": mime, "data": b64}},
+        ],
+        json_mode=False,
+        max_tokens=1500,
+    )
     return text.strip()
 
 
@@ -172,6 +278,7 @@ def apply_cascade(scores, word_count):
             return float(v)
         except Exception:
             return 0.0
+
     a = min(1.0, max(0.0, f(scores.get("score_a", 0))))
     b = min(2.0, max(0.0, f(scores.get("score_b", 0))))
     c = min(1.0, max(0.0, f(scores.get("score_c", 0))))
