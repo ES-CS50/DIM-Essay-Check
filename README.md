@@ -141,3 +141,11 @@ Open Render → your service → **Logs** tab. All messages and error tracebacks
 ## 7. Important: only one instance may run
 
 If two bot instances run at the same time (for example, locally on your computer AND on Render, or two Render services), Telegram returns:
+
+## 8. Age 18+ and privacy
+
+- The bot uses Google Gemini API. Per Google's terms, the service is intended for users 18+.
+- On the free Gemini tier, submitted texts may be used by Google to improve its models.
+- Users should not send personal data (address, phone, passport, real name).
+- The bot asks for confirmation (18+ or parental consent) on the first `/start`.
+- Scores are a practice guide based on the DİM 2027 draft criteria, not an official DİM score.
