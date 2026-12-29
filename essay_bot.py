@@ -23,6 +23,10 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+# Пункт 2 ревью: httpx/httpcore не должны писать URL с ключами на уровне INFO
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
 logger = logging.getLogger(__name__)
 
 TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
@@ -299,7 +303,7 @@ async def get_content_text(update, context, lang):
         elif msg.document and msg.document.mime_type and msg.document.mime_type.startswith("image/"):
             data = await download_file(context, msg.document.file_id)
             mime = msg.document.mime_type
-    except Exception as e:
+    except Exception:
         logger.exception("Download failed")
         await update.message.reply_text(t(lang, "err_ocr"), reply_markup=main_kb(lang))
         return None
