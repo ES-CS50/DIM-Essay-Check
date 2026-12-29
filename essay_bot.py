@@ -3,7 +3,7 @@ import logging
 import os
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from dotenv import load_dotenv
 from telegram import (
@@ -177,8 +177,11 @@ async def debug_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     def run_checks():
         out = []
-        models = ai.list_models()
-        out.append(("models", models[:8]))
+        try:
+            models = ai.list_models()
+            out.append(("models", models[:5]))
+        except Exception as e:
+            out.append(("models", [f"list_models failed: {e}"]))
         try:
             t0 = time.time()
             r = ai.debug_text()
@@ -197,13 +200,13 @@ async def debug_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for item in results:
         kind = item[0]
         if kind == "models":
-            await update.message.reply_text(t(lang, "debug_models", m=", ".join(item[1])))
+            await update.message.reply_text(t(lang, "debug_models", m=", ".join(str(x) for x in item[1])))
         elif kind == "text_ok":
             await update.message.reply_text(t(lang, "debug_text_ok", t=item[1], r=item[2]))
         elif kind == "img_ok":
             await update.message.reply_text(t(lang, "debug_img_ok", t=item[1], r=item[2]))
         else:
-            await update.message.reply_text(t(lang, "debug_fail", e=item[1]))
+            await update.message.reply_text(t(lang, "debug_fail", e=str(item[1])))
 
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -289,12 +292,17 @@ async def get_content_text(update, context, lang):
     if msg.text and msg.text.strip():
         return msg.text.strip()
     data, mime = None, None
-    if msg.photo:
-        data = await download_file(context, msg.photo[-1].file_id)
-        mime = "image/jpeg"
-    elif msg.document and msg.document.mime_type and msg.document.mime_type.startswith("image/"):
-        data = await download_file(context, msg.document.file_id)
-        mime = msg.document.mime_type
+    try:
+        if msg.photo:
+            data = await download_file(context, msg.photo[-1].file_id)
+            mime = "image/jpeg"
+        elif msg.document and msg.document.mime_type and msg.document.mime_type.startswith("image/"):
+            data = await download_file(context, msg.document.file_id)
+            mime = msg.document.mime_type
+    except Exception as e:
+        logger.exception("Download failed")
+        await update.message.reply_text(t(lang, "err_ocr"), reply_markup=main_kb(lang))
+        return None
     if not data:
         await update.message.reply_text(t(lang, "send_media"), reply_markup=main_kb(lang))
         return None
@@ -397,9 +405,20 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
+        body = b"OK"
         self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(b"ok")
+        self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", "2")
+        self.send_header("Connection", "close")
+        self.end_headers()
 
     def log_message(self, *a):
         pass
@@ -407,9 +426,10 @@ class Health(BaseHTTPRequestHandler):
 
 def run_health():
     port = int(os.environ.get("PORT", "10000"))
-    srv = HTTPServer(("0.0.0.0", port), Health)
+    srv = ThreadingHTTPServer(("0.0.0.0", port), Health)
+    srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    logger.info("Health on port %s", port)
+    logger.info("Health on port %s (GET / and /ping return OK)", port)
 
 
 def main():
