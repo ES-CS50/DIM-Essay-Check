@@ -1,14 +1,18 @@
 import asyncio
 import logging
 import os
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from dotenv import load_dotenv
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import (
+    Update, InlineKeyboardButton, InlineKeyboardMarkup,
+    ReplyKeyboardMarkup, KeyboardButton,
+)
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
-    MessageHandler, filters, ContextTypes,
+    MessageHandler, filters, ContextTypes, ApplicationHandlerStop,
 )
 
 import database
@@ -31,13 +35,14 @@ ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().
 ai_client = GeminiClient(GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 LANG_LABELS = {"az": "Azərbaycan dili", "ru": "Русский язык", "en": "English"}
-LOCK_FILE = "bot.lock"
 
 TEXTS = {
     "ru": {
         "choose_lang": "Выбери язык объяснений. Тема и эссе всегда на английском.",
         "lang_chosen": "Язык объяснений: {lang}.\nТеперь пришли ТЕМУ эссе (вопрос) — текстом или фото.",
+        "menu_hint": "Меню всегда внизу экрана 👇",
         "topic_accepted": "Тема принята. Теперь пришли сам абзац (эссе) — текстом или фото.\nМинимум 100 слов, один абзац.",
+        "looks_like_essay_need_topic": "Похоже, это эссе, но сначала нужна ТЕМА (вопрос). Пришли тему — текстом или фото.",
         "too_short": "Слишком короткий текст: {n} слов. Минимум для оценки — 70, а для полного балла по заданию — 100. Пришли текст длиннее.",
         "no_ai": "AI-ключ не настроен. Сообщи администратору.",
         "checking": "Проверяю эссе…",
@@ -94,11 +99,15 @@ TEXTS = {
         "stayed": "➖ Без изменений: {n}",
         "recent_users": "── Последние 10 пользователей ──",
         "checks_word": "проверок",
+        "no_access": "Эта команда только для администратора.",
+        "unknown_command": "Неизвестная команда. Напиши /start, чтобы начать.",
     },
     "az": {
         "choose_lang": "İzah dilini seçin. Mövzu və esse həmişə ingilis dilində olur.",
         "lang_chosen": "İzah dili: {lang}.\nİndi essenin MÖVZUSUNU (sualı) göndər — mətn və ya foto.",
+        "menu_hint": "Menyu həmişə ekranın altındadır 👇",
         "topic_accepted": "Mövzu qəbul edildi. İndi abzasın özünü (essenı) göndər — mətn və ya foto.\nMinimum 100 söz, bir abzas.",
+        "looks_like_essay_need_topic": "Bu esse kimi görünür, amma əvvəlcə MÖVZU (sual) lazımdır. Mövzunu göndər — mətn və ya foto.",
         "too_short": "Mətn çox qısadır: {n} söz. Qiymətləndirmə üçün minimum 70, tam bal üçün 100 söz lazımdır. Daha uzun mətn göndər.",
         "no_ai": "AI açarı quraşdırılmayıb. Administratora xəbər ver.",
         "checking": "Esse yoxlanılır…",
@@ -155,11 +164,15 @@ TEXTS = {
         "stayed": "➖ Dəyişmədi: {n}",
         "recent_users": "── Son 10 istifadəçi ──",
         "checks_word": "yoxlama",
+        "no_access": "Bu əmr yalnız administrator üçündür.",
+        "unknown_command": "Naməlum əmr. Başlamaq üçün /start yaz.",
     },
     "en": {
         "choose_lang": "Choose the explanation language. Topic and essay are always in English.",
         "lang_chosen": "Explanation language: {lang}.\nNow send the essay TOPIC (question) — as text or photo.",
+        "menu_hint": "Menu is always at the bottom 👇",
         "topic_accepted": "Topic accepted. Now send the paragraph (essay) itself — as text or photo.\nMinimum 100 words, one paragraph.",
+        "looks_like_essay_need_topic": "This looks like an essay, but first I need the TOPIC (question). Send the topic — text or photo.",
         "too_short": "Text is too short: {n} words. Minimum for scoring is 70, for full task marks — 100. Send a longer text.",
         "no_ai": "AI key is not configured. Notify the administrator.",
         "checking": "Checking the essay…",
@@ -193,339 +206,4 @@ TEXTS = {
         "first_score": "— First score: {s} / 5",
         "last_score": "— Last score: {s} / 5",
         "diff": "— Difference: {s:+.2f}",
-        "improvement": "— Improvement: {s:+.1f}%",
-        "checks_total": "— Total checks: {n}",
-        "disclaimer": "⚠️ This is a practice guide, not an official DİM score.",
-        "new_topic": "Send the TOPIC of the new essay — as text or photo.",
-        "choose_new_lang": "Choose a new explanation language:",
-        "donate_not_configured": "Donation details are not configured yet.",
-        "donate_thanks": "Thank you for your support ❤️",
-        "kapital_label": "Kapital Bank: {v}",
-        "abb_label": "ABB Bank card: {v}",
-        "stats_title": "📊 BOT STATISTICS",
-        "total_users": "👥 Total users: {n}",
-        "total_checks": "📝 Total checks: {n}",
-        "with_progress": "📈 With progress (≥2 checks): {n}",
-        "improvement_section": "── Improvement (only users with progress) ──",
-        "avg_first": "Average first score: {s} / 5",
-        "avg_last": "Average last score: {s} / 5",
-        "avg_diff": "Average gain: {s:+.2f}",
-        "avg_pct": "Average improvement: {s:+.1f}%",
-        "improved": "📈 Improved: {n}",
-        "worsened": "📉 Worsened: {n}",
-        "stayed": "➖ Unchanged: {n}",
-        "recent_users": "── Last 10 users ──",
-        "checks_word": "checks",
-    },
-}
-
-
-def acquire_lock() -> bool:
-    try:
-        if os.path.exists(LOCK_FILE):
-            with open(LOCK_FILE, "r") as f:
-                pid = int(f.read().strip())
-            try:
-                os.kill(pid, 0)
-                logger.error("Another instance is running (PID %s). Exiting.", pid)
-                return False
-            except OSError:
-                pass
-        with open(LOCK_FILE, "w") as f:
-            f.write(str(os.getpid()))
-        return True
-    except Exception:
-        logger.exception("Lock check failed")
-        return True
-
-
-async def user_lang(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
-    lang = context.user_data.get("language")
-    if not lang:
-        lang = await database.get_language(update.effective_user.id)
-    return lang if lang in TEXTS else "ru"
-
-
-def language_keyboard():
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton("Azərbaycan dili", callback_data="lang_az"),
-        InlineKeyboardButton("Русский язык", callback_data="lang_ru"),
-        InlineKeyboardButton("English", callback_data="lang_en"),
-    ]])
-
-
-def result_keyboard(lang: str):
-    T = TEXTS[lang]
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(T["btn_new"], callback_data="new_essay"),
-            InlineKeyboardButton(T["btn_change"], callback_data="change_lang"),
-        ],
-        [InlineKeyboardButton(T["btn_donate"], callback_data="donate")],
-    ])
-
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    await database.save_user(user.id, user.username, user.first_name)
-    context.user_data.clear()
-    await update.message.reply_text(
-        "Choose language / Выбери язык / Dil seçin",
-        reply_markup=language_keyboard(),
-    )
-
-
-async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id not in ADMIN_IDS:
-        return
-    lang = await user_lang(update, context)
-    T = TEXTS[lang]
-    stats = await database.get_admin_stats()
-    recent = await database.get_recent_users(10)
-
-    lines = [
-        T["stats_title"], "",
-        T["total_users"].format(n=stats["total_users"]),
-        T["total_checks"].format(n=stats["total_checks"]),
-        T["with_progress"].format(n=stats["active_with_progress"]),
-        "",
-        T["improvement_section"],
-        T["avg_first"].format(s=stats["avg_first"]),
-        T["avg_last"].format(s=stats["avg_last"]),
-        T["avg_diff"].format(s=stats["avg_diff"]),
-        T["avg_pct"].format(s=stats["avg_pct"]),
-        T["improved"].format(n=stats["improved"]),
-        T["worsened"].format(n=stats["worsened"]),
-        T["stayed"].format(n=stats["stayed"]),
-        "",
-        T["recent_users"],
-    ]
-    for u in recent:
-        uname = f"@{u['username']}" if u["username"] else u["first_name"] or str(u["user_id"])
-        lines.append(f"• {uname} — {u['checks']} {T['checks_word']}")
-
-    await update.message.reply_text("\n".join(lines))
-
-
-async def language_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    lang = query.data.replace("lang_", "")
-    await database.set_language(query.from_user.id, lang)
-    context.user_data["language"] = lang
-    context.user_data["state"] = "waiting_topic"
-    T = TEXTS[lang]
-    await query.edit_message_text(T["lang_chosen"].format(lang=LANG_LABELS[lang]))
-
-
-async def handle_topic(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.get("state") != "waiting_topic":
-        return
-    lang = await user_lang(update, context)
-    text = await extract_text(update, context, lang)
-    if not text:
-        return
-    context.user_data["topic"] = text
-    context.user_data["state"] = "waiting_essay"
-    await update.message.reply_text(TEXTS[lang]["topic_accepted"])
-
-
-async def handle_essay(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.get("state") != "waiting_essay":
-        return
-    lang = await user_lang(update, context)
-    T = TEXTS[lang]
-    essay = await extract_text(update, context, lang)
-    if not essay:
-        return
-
-    topic = context.user_data.get("topic", "")
-    word_count = len(essay.split())
-
-    if word_count < 70:
-        await update.message.reply_text(T["too_short"].format(n=word_count))
-        return
-
-    if not ai_client:
-        await update.message.reply_text(T["no_ai"])
-        return
-
-    await update.message.reply_text(T["checking"])
-
-    try:
-        raw = await asyncio.to_thread(
-            evaluate_essay, ai_client, topic, essay, LANG_LABELS.get(lang, "ru")
-        )
-    except Exception:
-        logger.exception("Essay evaluation failed")
-        await update.message.reply_text(T["eval_failed"])
-        return
-
-    scores = apply_cascade(raw, word_count)
-    await database.save_submission(update.effective_user.id, topic, essay, scores, word_count)
-
-    metrics = await database.get_user_metrics(update.effective_user.id)
-    report = format_report(raw, scores, word_count, lang, metrics)
-    await update.message.reply_text(report, reply_markup=result_keyboard(lang))
-
-
-async def extract_text(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str) -> str | None:
-    T = TEXTS[lang]
-    msg = update.message
-    if msg.text and msg.text.strip():
-        return msg.text.strip()
-
-    image_bytes = None
-    mime_type = None
-    if msg.photo:
-        photo = msg.photo[-1]
-        file = await context.bot.get_file(photo.file_id)
-        image_bytes = bytes(await file.download_as_bytearray())
-        mime_type = "image/jpeg"
-    elif msg.document and msg.document.mime_type and msg.document.mime_type.startswith("image/"):
-        file = await context.bot.get_file(msg.document.file_id)
-        image_bytes = bytes(await file.download_as_bytearray())
-        mime_type = msg.document.mime_type
-
-    if not image_bytes:
-        await msg.reply_text(T["send_text_or_photo"])
-        return None
-    if not ai_client:
-        await msg.reply_text(T["no_ai_ocr"])
-        return None
-
-    await msg.reply_text(T["reading_image"])
-    try:
-        text = await asyncio.to_thread(ocr_image, ai_client, image_bytes, mime_type)
-    except Exception:
-        logger.exception("OCR failed")
-        await msg.reply_text(T["ocr_failed"])
-        return None
-
-    if not text:
-        await msg.reply_text(T["no_text_on_photo"])
-        return None
-    return text
-
-
-def format_report(raw: dict, scores: dict, word_count: int, lang: str, metrics: dict | None) -> str:
-    T = TEXTS[lang]
-    s = raw.get("structure", {})
-    lines = [
-        T["result_title"],
-        T["lang_label"].format(lang=LANG_LABELS.get(lang, "ru")),
-        T["word_count"].format(n=word_count),
-        T["total_score"].format(s=scores["total"]),
-        "",
-        T["A_label"].format(s=scores["a"]),
-        T["B_label"].format(s=scores["b"]),
-        T["C_label"].format(s=scores["c"]),
-        T["D_label"].format(s=scores["d"]),
-        "",
-        T["structure_title"],
-        T["topic_sentence"].format(v="✅" if s.get("topic_sentence") else "❌"),
-        T["two_supporting"].format(v="✅" if s.get("two_supporting_ideas") else "❌"),
-        T["both_sides"].format(v="✅" if s.get("both_sides") else "❌"),
-        T["concluding"].format(v="✅" if s.get("concluding_sentence") else "❌"),
-        "",
-        T["strengths"], str(raw.get("strengths", "—")),
-        "", T["problems"], str(raw.get("problems", "—")),
-        "", T["advice"], str(raw.get("advice", "—")),
-        "", T["improved_first"], str(raw.get("improved_first_sentence", "—")),
-    ]
-    if metrics:
-        lines += [
-            "", T["progress_title"],
-            T["first_score"].format(s=metrics["first"]),
-            T["last_score"].format(s=metrics["last"]),
-            T["diff"].format(s=metrics["diff"]),
-            T["improvement"].format(s=metrics["percent"]),
-            T["checks_total"].format(n=metrics["count"]),
-        ]
-    lines += ["", T["disclaimer"]]
-    return "\n".join(lines)
-
-
-async def new_essay(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    lang = await user_lang(update, context)
-    context.user_data["state"] = "waiting_topic"
-    context.user_data.pop("topic", None)
-    await query.edit_message_text(TEXTS[lang]["new_topic"])
-
-
-async def change_language(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    lang = await user_lang(update, context)
-    context.user_data["state"] = None
-    await query.edit_message_text(TEXTS[lang]["choose_new_lang"], reply_markup=language_keyboard())
-
-
-async def donate(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    lang = await user_lang(update, context)
-    T = TEXTS[lang]
-    parts = []
-    if DONATE_KAPITAL:
-        parts.append(T["kapital_label"].format(v=DONATE_KAPITAL))
-    if DONATE_ABB:
-        parts.append(T["abb_label"].format(v=DONATE_ABB))
-    if not parts:
-        await query.edit_message_text(T["donate_not_configured"])
-        return
-    await query.edit_message_text(T["donate_thanks"] + "\n\n" + "\n".join(parts))
-
-
-class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"ok")
-
-    def log_message(self, *args):
-        pass
-
-
-def run_health_server():
-    port = int(os.environ.get("PORT", "10000"))
-    server = HTTPServer(("0.0.0.0", port), HealthHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    logger.info("Health server started on port %s", port)
-
-
-def main():
-    if not TELEGRAM_TOKEN:
-        raise RuntimeError("TELEGRAM_TOKEN is not set")
-    if not GEMINI_API_KEY:
-        logger.warning("GEMINI_API_KEY is not set — AI features will not work")
-    if not acquire_lock():
-        return
-
-    # ВАЖНО для Python 3.13:
-    # создаём и устанавливаем новый событийный цикл, потому что asyncio.run()
-    # закрывает цикл, а run_polling() в Python 3.13 не создаёт его сам.
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-
-    loop.run_until_complete(database.init_db())
-    run_health_server()
-
-    app = Application.builder().token(TELEGRAM_TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("stats", stats_command))
-    app.add_handler(CallbackQueryHandler(language_choice, pattern="^lang_"))
-    app.add_handler(CallbackQueryHandler(new_essay, pattern="^new_essay$"))
-    app.add_handler(CallbackQueryHandler(change_language, pattern="^change_lang$"))
-    app.add_handler(CallbackQueryHandler(donate, pattern="^donate$"))
-    app.add_handler(MessageHandler(filters.TEXT | filters.PHOTO | filters.Document.IMAGE, handle_topic))
-    app.add_handler(MessageHandler(filters.TEXT | filters.PHOTO | filters.Document.IMAGE, handle_essay))
-
-    logger.info("Bot started")
-    app.run_polling(drop_pending_updates=True)
-
-
-if __name__ == "__main__":
-    main()
+        "
