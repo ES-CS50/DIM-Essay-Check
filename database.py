@@ -33,8 +33,12 @@ async def init_db():
                 current_topic TEXT,
                 pending_kind TEXT,
                 pending_text TEXT,
+                consent_at TIMESTAMP,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
+        """)
+        await conn.execute("""
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_at TIMESTAMP
         """)
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS submissions (
@@ -64,6 +68,25 @@ async def save_user(user_id, username, first_name):
                 username = EXCLUDED.username,
                 first_name = EXCLUDED.first_name
         """, user_id, username, first_name)
+
+
+async def set_consent(user_id):
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("""
+            INSERT INTO users (user_id, consent_at)
+            VALUES ($1, NOW())
+            ON CONFLICT (user_id) DO UPDATE SET consent_at = COALESCE(users.consent_at, NOW())
+        """, user_id)
+
+
+async def get_consent(user_id):
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT consent_at FROM users WHERE user_id = $1", user_id
+        )
+        return row["consent_at"] if row else None
 
 
 async def set_language(user_id, lang):
