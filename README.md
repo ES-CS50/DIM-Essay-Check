@@ -1,6 +1,6 @@
 # DİM Essay Bot
 
-A Telegram bot that checks a single paragraph (minimum 100 words) according to the official DİM 2027 English graduation exam criteria. Accepts text and photos, explains results in the user's language, tracks progress and metrics.
+A Telegram bot that checks a single paragraph (minimum 100 words) according to the draft DİM 2027 English graduation exam criteria (practice guide, not official). Accepts text and photos, explains results in the user's language, tracks progress and metrics.
 
 ---
 
