@@ -23,7 +23,6 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
-# Пункт 2 ревью: httpx/httpcore не должны писать URL с ключами на уровне INFO
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
@@ -76,13 +75,13 @@ M = {
     "str": ("Сильные стороны:", "Güclü tərəflər:", "Strengths:"),
     "prob": ("Проблемы:", "Problemlər:", "Problems:"),
     "adv": ("Что сделать:", "Nə etməli:", "Advice:"),
-    "imp": ("Улучшенное 1-е предложение:", "Yaxşılaşdırılmış 1-ci cümlə:", "Improved first sentence:"),
+    "imp": ("Улучшенное 1-е предложение (EN):", "Yaxşılaşdırılmış 1-ci cümlə (EN):", "Improved first sentence (EN):"),
     "prog": ("📈 Прогресс: {f} → {l} (Δ{d:+.2f}, {p:+.1f}%), проверок: {c}",
              "📈 İrəliləyiş: {f} → {l} (Δ{d:+.2f}, {p:+.1f}%), yoxlama: {c}",
              "📈 Progress: {f} → {l} (Δ{d:+.2f}, {p:+.1f}%), checks: {c}"),
-    "disc": ("⚠️ Тренировочный ориентир, не официальный балл DİM.",
-             "⚠️ Təlim göstəricisidir, rəsmi DİM balı deyil.",
-             "⚠️ Practice guide, not official DİM score."),
+    "disc": ("⚠️ Тренировочный ориентир на основе проекта DİM 2027, не официальный балл.",
+             "⚠️ DİM 2027 layihəsi əsasında təlim göstəricisi, rəsmi bal deyil.",
+             "⚠️ Practice guide based on the DİM 2027 draft, not an official score."),
     "new": ("Новое эссе", "Yeni esse", "New essay"),
     "chg": ("Сменить язык", "Dili dəyiş", "Change language"),
     "don": ("❤️ Поддержать", "❤️ Dəstək", "❤️ Donate"),
@@ -330,14 +329,13 @@ async def get_content_text(update, context, lang):
 
 
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # Защита от редактированных сообщений / системных update без message
     if not update.message:
         return
 
     uid = update.effective_user.id
     txt = (update.message.text or "").strip()
 
-    # Пункт 5 ревью: только точный текст кнопки, а не слово "donate" в эссе
+    # Пункт 5: точное сравнение с текстом кнопки
     if txt == "❤️ Поддержать / Dəstək / Donate":
         lang = await database.get_language(uid)
         await show_donate(update, lang, edit=False)
@@ -367,9 +365,11 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(t(lang, "no_ai"), reply_markup=main_kb(lang))
         return
     await update.message.reply_text(t(lang, "checking"), reply_markup=main_kb(lang))
+
+    # Блок 3: evaluate_essay теперь возвращает (result, model_used)
     try:
-        raw = await asyncio.to_thread(
-            evaluate_essay, ai, topic or "", text, LANG_LABELS.get(lang, "ru")
+        raw, model_used = await asyncio.to_thread(
+            evaluate_essay, ai, topic or "", text, LANG_LABELS.get(lang, "ru"), wc
         )
     except Exception as e:
         logger.exception("Eval failed")
@@ -378,7 +378,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     scores = apply_cascade(raw, wc)
-    await database.save_submission(uid, topic or "", text, scores, wc)
+    await database.save_submission(uid, topic or "", text, scores, wc, model_used)
     metrics = await database.get_user_metrics(uid)
 
     st = raw.get("structure", {})
