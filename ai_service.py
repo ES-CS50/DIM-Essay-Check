@@ -72,6 +72,12 @@ class GeminiRESTClient:
         self._models = None
         self.last_error = None
 
+    def _is_bad_model(self, name: str) -> bool:
+        """Исключаем TTS, аудио и прочие модели, которые не принимают изображения."""
+        low = name.lower()
+        bad_markers = ("tts", "audio", "speech", "image-generation")
+        return any(marker in low for marker in bad_markers)
+
     def list_models(self):
         if self._models is not None:
             return self._models
@@ -88,20 +94,28 @@ class GeminiRESTClient:
                 for m in data.get("models", []):
                     name = m.get("name", "").replace("models/", "")
                     methods = m.get("supportedGenerationMethods", [])
-                    if "generateContent" in methods and "gemini" in name:
-                        names.append(name)
-                flash = [n for n in names if "flash" in n]
+                    if "generateContent" not in methods:
+                        continue
+                    if "gemini" not in name.lower():
+                        continue
+                    if self._is_bad_model(name):
+                        logger.info("Skipping unsuitable model: %s", name)
+                        continue
+                    names.append(name)
+
+                flash = [n for n in names if "flash" in n.lower()]
 
                 def score(n):
-                    if n == "gemini-2.5-flash":
+                    low = n.lower()
+                    if low == "gemini-2.5-flash":
                         return 0
-                    if "2.5-flash" in n:
+                    if "2.5-flash" in low:
                         return 1
-                    if "2.0-flash" in n:
+                    if "2.0-flash" in low:
                         return 2
-                    if "1.5-flash" in n:
+                    if "1.5-flash" in low:
                         return 3
-                    if "flash-latest" in n:
+                    if "flash-latest" in low:
                         return 4
                     return 5
 
@@ -112,6 +126,7 @@ class GeminiRESTClient:
         except Exception as e:
             logger.warning("List models failed: %s", e)
         self._models = models
+        logger.info("Available Gemini models for use: %s", self._models[:5])
         return self._models
 
     def _post_one(self, model, parts, json_mode, max_tokens):
@@ -169,6 +184,13 @@ class GeminiRESTClient:
                         or "unauthenticated" in low
                     ):
                         raise AIServiceError(f"Проблема с ключом/доступом Gemini: HTTP {r.status_code} {body}")
+
+                    # Если это ошибка про неподходящую модальность (например, TTS),
+                    # просто пробуем следующую модель.
+                    if "modality" in low or "not enabled" in low:
+                        logger.warning("Model %s cannot handle this input type, trying next", model)
+                        continue
+
                 if r.status_code in (404, 429):
                     continue
                 if r.status_code >= 500:
@@ -182,6 +204,7 @@ class GeminiRESTClient:
             except Exception as e:
                 errors.append(f"{model}: {type(e).__name__}: {e}")
                 continue
+
         self.last_error = " | ".join(errors[-4:]) or "Unknown Gemini error"
         raise AIServiceError(self.last_error)
 
