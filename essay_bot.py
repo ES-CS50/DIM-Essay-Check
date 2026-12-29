@@ -38,6 +38,27 @@ ai = GeminiRESTClient(GEMINI_KEY) if GEMINI_KEY else None
 LANG_LABELS = {"az": "Azərbaycan dili", "ru": "Русский язык", "en": "English"}
 LANG_IDX = {"ru": 0, "az": 1, "en": 2}
 
+RATE_LIMIT_COUNT = 8
+RATE_LIMIT_WINDOW = 60
+
+user_locks = {}
+user_times = {}
+
+
+def get_lock(uid):
+    return user_locks.setdefault(uid, asyncio.Lock())
+
+
+def check_rate(uid):
+    now = time.time()
+    arr = user_times.setdefault(uid, [])
+    arr[:] = [t for t in arr if now - t < RATE_LIMIT_WINDOW]
+    if len(arr) >= RATE_LIMIT_COUNT:
+        return False
+    arr.append(now)
+    return True
+
+
 M = {
     "choose": ("Выбери язык объяснений. Тема и эссе всегда на английском.",
                "İzah dilini seçin. Mövzu və esse həmişə ingilis dilində.",
@@ -115,6 +136,20 @@ M = {
     "debug_text_ok": ("✅ Текст Gemini OK ({t}s): {r}", "✅ Mətn Gemini OK ({t}s): {r}", "✅ Text Gemini OK ({t}s): {r}"),
     "debug_img_ok": ("✅ Фото/мультимодал Gemini OK ({t}s): {r}", "✅ Foto/multimodal Gemini OK ({t}s): {r}", "✅ Image/multimodal Gemini OK ({t}s): {r}"),
     "debug_fail": ("❌ Ошибка Gemini: {e}", "❌ Gemini xətası: {e}", "❌ Gemini error: {e}"),
+    "confirm_ocr": ("Я распознал текст:\n\n{text}\n\nВсё верно? Если нет — пришли фото чётче или напечатай текст.",
+                    "Mətni belə tanıdım:\n\n{text}\n\nDüzdür? Yoxdursa — daha aydın foto göndər və ya mətni yaz.",
+                    "I recognised this text:\n\n{text}\n\nIs it correct? If not — send a clearer photo or type the text."),
+    "btn_yes": ("✅ Верно", "✅ Düzdür", "✅ Correct"),
+    "btn_no": ("❌ Неверно", "❌ Düz deyil", "❌ Wrong"),
+    "ocr_cancelled": ("Хорошо, пришли фото чётче или напечатай текст.",
+                      "Yaxşı, daha aydın foto göndər və ya mətni yaz.",
+                      "Okay, send a clearer photo or type the text."),
+    "confirm_pending": ("Сначала подтверди распознанный текст кнопками под сообщением выше.",
+                        "Əvvəlcə yuxarıdakı mesajın altındakı düymələrlə tanınmış mətni təsdiqlə.",
+                        "First confirm the recognised text with the buttons under the message above."),
+    "too_fast": ("Слишком часто. Подожди немного и попробуй снова.",
+                 "Çox tez-tez. Bir az gözlə və yenidən cəhd et.",
+                 "Too fast. Wait a little and try again."),
 }
 
 
@@ -139,6 +174,13 @@ def lang_kb():
     ]])
 
 
+def confirm_kb(lang):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(t(lang, "btn_yes"), callback_data="ocr_yes"),
+        InlineKeyboardButton(t(lang, "btn_no"), callback_data="ocr_no"),
+    ]])
+
+
 def bottom_kb():
     return ReplyKeyboardMarkup(
         [[KeyboardButton("❤️ Поддержать / Dəstək / Donate")]],
@@ -146,10 +188,19 @@ def bottom_kb():
     )
 
 
+async def send_long(message, text, reply_markup=None):
+    if not text:
+        text = " "
+    chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)]
+    for idx, chunk in enumerate(chunks):
+        mk = reply_markup if idx == len(chunks) - 1 else None
+        await message.reply_text(chunk, reply_markup=mk)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = update.effective_user
     await database.save_user(u.id, u.username, u.first_name)
-    await database.set_state(u.id, "choose_lang", None)
+    await database.clear_pending(u.id, "choose_lang", None)
     await update.message.reply_text(
         t("ru", "choose") + "\nChoose / Выбери / Seç:",
         reply_markup=lang_kb(),
@@ -231,7 +282,7 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for u in recent:
         uname = f"@{u['username']}" if u["username"] else (u["first_name"] or str(u["user_id"]))
         lines.append(f"• {uname} — {u['checks']}")
-    await update.message.reply_text("\n".join(lines), reply_markup=main_kb(lang))
+    await send_long(update.message, "\n".join(lines), main_kb(lang))
 
 
 async def cb_lang(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -240,7 +291,7 @@ async def cb_lang(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = q.data.replace("lang_", "")
     uid = q.from_user.id
     await database.set_language(uid, lang)
-    await database.set_state(uid, "waiting_topic", None)
+    await database.clear_pending(uid, "waiting_topic", None)
     await q.edit_message_text(
         t(lang, "lang_set", lang=LANG_LABELS[lang]),
         reply_markup=main_kb(lang),
@@ -252,7 +303,7 @@ async def cb_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     uid = q.from_user.id
     lang = await database.get_language(uid)
-    await database.set_state(uid, "waiting_topic", None)
+    await database.clear_pending(uid, "waiting_topic", None)
     await q.edit_message_text(t(lang, "new_topic"), reply_markup=main_kb(lang))
 
 
@@ -261,7 +312,7 @@ async def cb_change(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     uid = q.from_user.id
     lang = await database.get_language(uid)
-    await database.set_state(uid, "choose_lang", None)
+    await database.clear_pending(uid, "choose_lang", None)
     await q.edit_message_text(t(lang, "choose_new"), reply_markup=lang_kb())
 
 
@@ -290,10 +341,11 @@ async def download_file(context: ContextTypes.DEFAULT_TYPE, file_id: str) -> byt
     return bytes(await f.download_as_bytearray())
 
 
-async def get_content_text(update, context, lang):
+async def get_content(update, context, lang):
     msg = update.message
     if msg.text and msg.text.strip():
-        return msg.text.strip()
+        return msg.text.strip(), False
+
     data, mime = None, None
     try:
         if msg.photo:
@@ -305,13 +357,13 @@ async def get_content_text(update, context, lang):
     except Exception:
         logger.exception("Download failed")
         await update.message.reply_text(t(lang, "err_ocr"), reply_markup=main_kb(lang))
-        return None
+        return None, False
     if not data:
         await update.message.reply_text(t(lang, "send_media"), reply_markup=main_kb(lang))
-        return None
+        return None, False
     if not ai:
         await update.message.reply_text(t(lang, "no_ai"), reply_markup=main_kb(lang))
-        return None
+        return None, False
     await update.message.reply_text(t(lang, "reading"), reply_markup=main_kb(lang))
     try:
         text = await asyncio.to_thread(ocr_image, ai, data, mime)
@@ -321,64 +373,31 @@ async def get_content_text(update, context, lang):
         await update.message.reply_text(t(lang, "err_ocr"), reply_markup=main_kb(lang))
         if update.effective_user.id in ADMIN_IDS:
             await update.message.reply_text(t(lang, "err_ai", e=err), reply_markup=main_kb(lang))
-        return None
+        return None, False
     if not text:
         await update.message.reply_text(t(lang, "err_ocr"), reply_markup=main_kb(lang))
-        return None
-    return text
+        return None, False
+    return text, True
 
 
-async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message:
-        return
-
-    uid = update.effective_user.id
-    txt = (update.message.text or "").strip()
-
-    # Пункт 5: точное сравнение с текстом кнопки
-    if txt == "❤️ Поддержать / Dəstək / Donate":
-        lang = await database.get_language(uid)
-        await show_donate(update, lang, edit=False)
-        return
-
-    lang = await database.get_language(uid)
-    state, topic = await database.get_state(uid)
-
-    if state == "choose_lang" or not state:
-        await update.message.reply_text(t(lang, "choose"), reply_markup=lang_kb())
-        return
-
-    text = await get_content_text(update, context, lang)
-    if not text:
-        return
-
-    if state == "waiting_topic":
-        await database.set_state(uid, "waiting_essay", text)
-        await update.message.reply_text(t(lang, "topic_ok"), reply_markup=main_kb(lang))
-        return
-
-    wc = len(text.split())
-    if wc < 70:
-        await update.message.reply_text(t(lang, "too_short", n=wc), reply_markup=main_kb(lang))
-        return
+async def evaluate_and_reply(message, uid, lang, topic, essay, wc, send_checking=True):
     if not ai:
-        await update.message.reply_text(t(lang, "no_ai"), reply_markup=main_kb(lang))
+        await message.reply_text(t(lang, "no_ai"), reply_markup=main_kb(lang))
         return
-    await update.message.reply_text(t(lang, "checking"), reply_markup=main_kb(lang))
-
-    # Блок 3: evaluate_essay теперь возвращает (result, model_used)
+    if send_checking:
+        await message.reply_text(t(lang, "checking"), reply_markup=main_kb(lang))
     try:
         raw, model_used = await asyncio.to_thread(
-            evaluate_essay, ai, topic or "", text, LANG_LABELS.get(lang, "ru"), wc
+            evaluate_essay, ai, topic or "", essay, LANG_LABELS.get(lang, "ru"), wc
         )
     except Exception as e:
         logger.exception("Eval failed")
         err = f"{type(e).__name__}: {e}"[:400]
-        await update.message.reply_text(t(lang, "err_eval", e=err), reply_markup=main_kb(lang))
+        await message.reply_text(t(lang, "err_eval", e=err), reply_markup=main_kb(lang))
         return
 
     scores = apply_cascade(raw, wc)
-    await database.save_submission(uid, topic or "", text, scores, wc, model_used)
+    await database.save_submission(uid, topic or "", essay, scores, wc, model_used)
     metrics = await database.get_user_metrics(uid)
 
     st = raw.get("structure", {})
@@ -407,8 +426,98 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines += ["", t(lang, "prog", f=metrics["first"], l=metrics["last"],
                          d=metrics["diff"], p=metrics["percent"], c=metrics["count"])]
     lines += ["", t(lang, "disc")]
-    await update.message.reply_text("\n".join(lines), reply_markup=main_kb(lang))
-    await database.set_state(uid, "waiting_topic", None)
+    await send_long(message, "\n".join(lines), main_kb(lang))
+    await database.clear_pending(uid, "waiting_topic", None)
+
+
+async def cb_ocr_yes(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    async with get_lock(uid):
+        lang = await database.get_language(uid)
+        state, topic, pending_text, pending_kind = await database.get_confirm_data(uid)
+        if not pending_text:
+            await q.edit_message_text(t(lang, "err_ocr"), reply_markup=main_kb(lang))
+            return
+        if pending_kind == "topic":
+            await database.clear_pending(uid, "waiting_essay", pending_text)
+            await q.edit_message_text(t(lang, "topic_ok"), reply_markup=main_kb(lang))
+        else:
+            await database.clear_pending(uid, "waiting_topic", topic)
+            await q.edit_message_text(t(lang, "checking"), reply_markup=main_kb(lang))
+            wc = len(pending_text.split())
+            await evaluate_and_reply(q.message, uid, lang, topic or "", pending_text, wc, send_checking=False)
+
+
+async def cb_ocr_no(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    async with get_lock(uid):
+        lang = await database.get_language(uid)
+        state, topic, pending_text, pending_kind = await database.get_confirm_data(uid)
+        if pending_kind == "essay":
+            await database.clear_pending(uid, "waiting_essay", topic)
+        else:
+            await database.clear_pending(uid, "waiting_topic", None)
+        await q.edit_message_text(t(lang, "ocr_cancelled"), reply_markup=main_kb(lang))
+
+
+async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message:
+        return
+
+    uid = update.effective_user.id
+    async with get_lock(uid):
+        lang = await database.get_language(uid)
+        if not check_rate(uid):
+            await update.message.reply_text(t(lang, "too_fast"), reply_markup=main_kb(lang))
+            return
+
+        txt = (update.message.text or "").strip()
+
+        if txt == "❤️ Поддержать / Dəstək / Donate":
+            await show_donate(update, lang, edit=False)
+            return
+
+        state, topic = await database.get_state(uid)
+
+        if state == "confirm_ocr":
+            await update.message.reply_text(t(lang, "confirm_pending"), reply_markup=main_kb(lang))
+            return
+
+        if state == "choose_lang" or not state:
+            await update.message.reply_text(t(lang, "choose"), reply_markup=lang_kb())
+            return
+
+        text, from_ocr = await get_content(update, context, lang)
+        if not text:
+            return
+
+        if from_ocr:
+            kind = "topic" if state == "waiting_topic" else "essay"
+            await database.set_pending(uid, kind, text)
+            await send_long(
+                update.message,
+                t(lang, "confirm_ocr", text=text),
+                confirm_kb(lang),
+            )
+            return
+
+        if state == "waiting_topic":
+            await database.set_state(uid, "waiting_essay", text)
+            await update.message.reply_text(t(lang, "topic_ok"), reply_markup=main_kb(lang))
+            return
+
+        wc = len(text.split())
+        if wc < 70:
+            await update.message.reply_text(t(lang, "too_short", n=wc), reply_markup=main_kb(lang))
+            return
+        if not ai:
+            await update.message.reply_text(t(lang, "no_ai"), reply_markup=main_kb(lang))
+            return
+        await evaluate_and_reply(update.message, uid, lang, topic or "", text, wc, send_checking=True)
 
 
 class Health(BaseHTTPRequestHandler):
@@ -440,6 +549,18 @@ def run_health():
     logger.info("Health on port %s (GET / and /ping return OK)", port)
 
 
+async def error_handler(update, context):
+    logger.error("Unhandled exception", exc_info=context.error)
+    try:
+        if update and getattr(update, "effective_chat", None):
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text="Произошла ошибка. Попробуй позже.",
+            )
+    except Exception:
+        logger.exception("Failed to send error message")
+
+
 def main():
     if not TOKEN:
         raise RuntimeError("TELEGRAM_TOKEN not set")
@@ -450,7 +571,7 @@ def main():
     loop.run_until_complete(database.init_db())
     run_health()
 
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(TOKEN).concurrent_updates(True).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("debug", debug_cmd))
@@ -458,10 +579,15 @@ def main():
     app.add_handler(CallbackQueryHandler(cb_new, pattern="^new_essay$"))
     app.add_handler(CallbackQueryHandler(cb_change, pattern="^change_lang$"))
     app.add_handler(CallbackQueryHandler(cb_donate, pattern="^donate$"))
+    app.add_handler(CallbackQueryHandler(cb_ocr_yes, pattern="^ocr_yes$"))
+    app.add_handler(CallbackQueryHandler(cb_ocr_no, pattern="^ocr_no$"))
     app.add_handler(MessageHandler(
-        (filters.TEXT & ~filters.COMMAND) | filters.PHOTO | filters.Document.IMAGE,
+        filters.UpdateType.MESSAGE & (
+            (filters.TEXT & ~filters.COMMAND) | filters.PHOTO | filters.Document.IMAGE
+        ),
         on_message,
     ))
+    app.add_error_handler(error_handler)
     logger.info("Bot started")
     app.run_polling(drop_pending_updates=False)
 
