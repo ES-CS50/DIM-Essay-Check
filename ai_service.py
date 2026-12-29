@@ -50,10 +50,13 @@ Return ONLY valid JSON:
 }
 """
 
+# Актуальные модели (декабрь 2026).
+# gemini-3.5-flash-lite — официальная замена gemini-2.5-flash.
 FALLBACK_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-    "gemini-flash-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
 ]
 
 TINY_PNG_B64 = (
@@ -73,9 +76,9 @@ class GeminiRESTClient:
         self.last_error = None
 
     def _is_bad_model(self, name: str) -> bool:
-        """Исключаем TTS, аудио и прочие модели, которые не принимают изображения."""
+        """Исключаем TTS, аудио, image-generation и прочие неподходящие модели."""
         low = name.lower()
-        bad_markers = ("tts", "audio", "speech", "image-generation")
+        bad_markers = ("tts", "audio", "speech", "image-generation", "live")
         return any(marker in low for marker in bad_markers)
 
     def list_models(self):
@@ -103,24 +106,27 @@ class GeminiRESTClient:
                         continue
                     names.append(name)
 
-                flash = [n for n in names if "flash" in n.lower()]
-
+                # Приоритет: flash-lite, потом flash, потом остальные.
                 def score(n):
                     low = n.lower()
-                    if low == "gemini-2.5-flash":
+                    if "3.5-flash-lite" in low:
                         return 0
-                    if "2.5-flash" in low:
+                    if "3.5-flash" in low:
                         return 1
-                    if "2.0-flash" in low:
+                    if "3.1-flash-lite" in low:
                         return 2
-                    if "1.5-flash" in low:
+                    if "3.8-flash" in low:
                         return 3
-                    if "flash-latest" in low:
+                    if "flash" in low:
                         return 4
                     return 5
 
-                ordered = sorted(set(flash), key=score)
-                models = list(dict.fromkeys(ordered + list(FALLBACK_MODELS)))
+                ordered = sorted(set(names), key=score)
+                # Добавляем fallback-модели в конец, если их нет в списке.
+                for m in FALLBACK_MODELS:
+                    if m not in ordered:
+                        ordered.append(m)
+                models = ordered
             else:
                 logger.warning("List models HTTP %s: %s", r.status_code, r.text[:300])
         except Exception as e:
@@ -149,7 +155,7 @@ class GeminiRESTClient:
             raise AIServiceError("GEMINI_API_KEY пустой")
         models = self.list_models()
         errors = []
-        for model in models[:3]:
+        for model in models[:5]:
             try:
                 r = self._post_one(model, parts, json_mode, max_tokens)
                 low = r.text.lower()
@@ -185,13 +191,10 @@ class GeminiRESTClient:
                     ):
                         raise AIServiceError(f"Проблема с ключом/доступом Gemini: HTTP {r.status_code} {body}")
 
-                    # Если это ошибка про неподходящую модальность (например, TTS),
-                    # просто пробуем следующую модель.
-                    if "modality" in low or "not enabled" in low:
-                        logger.warning("Model %s cannot handle this input type, trying next", model)
-                        continue
-
-                if r.status_code in (404, 429):
+                if r.status_code == 404:
+                    logger.warning("Model %s not found (404), trying next", model)
+                    continue
+                if r.status_code == 429:
                     continue
                 if r.status_code >= 500:
                     continue
