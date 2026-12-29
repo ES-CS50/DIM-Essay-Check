@@ -175,8 +175,8 @@ M = {
 }
 
 
-def t(lang, key, **kw):
-    s = M[key][LANG_IDX.get(lang, 0)]
+def t(_lang, key, **kw):
+    s = M[key][LANG_IDX.get(_lang, 0)]
     return s.format(**kw) if kw else s
 
 
