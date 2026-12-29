@@ -53,7 +53,6 @@ Return ONLY valid JSON:
 FALLBACK_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.0-flash",
-    "gemini-1.5-flash",
     "gemini-flash-latest",
 ]
 
@@ -81,7 +80,7 @@ class GeminiRESTClient:
             r = httpx.get(
                 f"{self.base}/models",
                 params={"key": self.api_key},
-                timeout=30,
+                timeout=httpx.Timeout(15.0, connect=8.0),
             )
             if r.status_code == 200:
                 data = r.json()
@@ -106,12 +105,8 @@ class GeminiRESTClient:
                         return 4
                     return 5
 
-                ordered = sorted(flash, key=score)
-                ordered += [n for n in names if n not in ordered and n not in ordered]
-                for m in ordered:
-                    if m not in models:
-                        models.insert(0, m)
-                models = ordered + [m for m in FALLBACK_MODELS if m not in ordered]
+                ordered = sorted(set(flash), key=score)
+                models = list(dict.fromkeys(ordered + list(FALLBACK_MODELS)))
             else:
                 logger.warning("List models HTTP %s: %s", r.status_code, r.text[:300])
         except Exception as e:
@@ -131,7 +126,7 @@ class GeminiRESTClient:
             url,
             params={"key": self.api_key},
             json=payload,
-            timeout=90,
+            timeout=httpx.Timeout(25.0, connect=10.0),
         )
 
     def generate(self, parts, *, json_mode=False, max_tokens=2048):
@@ -139,11 +134,17 @@ class GeminiRESTClient:
             raise AIServiceError("GEMINI_API_KEY пустой")
         models = self.list_models()
         errors = []
-        for model in models[:8]:
+        for model in models[:3]:
             try:
                 r = self._post_one(model, parts, json_mode, max_tokens)
-                if json_mode and r.status_code == 400 and "responseMimeType" in r.text:
+                low = r.text.lower()
+
+                if json_mode and r.status_code == 400 and (
+                    "responsemimetype" in low or "response mime" in low or "thinking" in low
+                ):
                     r = self._post_one(model, parts, False, max_tokens)
+                    low = r.text.lower()
+
                 if r.status_code == 200:
                     data = r.json()
                     cands = data.get("candidates") or []
@@ -155,16 +156,29 @@ class GeminiRESTClient:
                     pf = data.get("promptFeedback", {})
                     errors.append(f"{model}: empty/blocked {pf}")
                     continue
+
                 body = r.text[:500]
                 errors.append(f"{model}: HTTP {r.status_code} {body}")
-                low = body.lower()
-                if r.status_code in (400, 401, 403) and ("api key" in low or "api_key" in low):
-                    raise AIServiceError(f"Проблема с ключом Gemini: HTTP {r.status_code} {body}")
+
+                if r.status_code in (400, 401, 403):
+                    if (
+                        "api key" in low
+                        or "api_key" in low
+                        or "location is not supported" in low
+                        or "permission" in low
+                        or "unauthenticated" in low
+                    ):
+                        raise AIServiceError(f"Проблема с ключом/доступом Gemini: HTTP {r.status_code} {body}")
                 if r.status_code in (404, 429):
                     continue
-                continue
+                if r.status_code >= 500:
+                    continue
+                raise AIServiceError(f"Gemini HTTP {r.status_code}: {body}")
             except AIServiceError:
                 raise
+            except httpx.TimeoutException:
+                errors.append(f"{model}: timeout")
+                continue
             except Exception as e:
                 errors.append(f"{model}: {type(e).__name__}: {e}")
                 continue
@@ -172,28 +186,21 @@ class GeminiRESTClient:
         raise AIServiceError(self.last_error)
 
     def debug_text(self):
-        text = self.generate(
+        return self.generate(
             [{"text": "Reply with exactly one word: OK"}],
             json_mode=False,
             max_tokens=20,
         )
-        return text
 
     def debug_image(self):
-        text = self.generate(
+        return self.generate(
             [
                 {"text": "This is a multimodal test image. Reply with exactly one word: OK"},
-                {
-                    "inlineData": {
-                        "mimeType": "image/png",
-                        "data": TINY_PNG_B64,
-                    }
-                },
+                {"inlineData": {"mimeType": "image/png", "data": TINY_PNG_B64}},
             ],
             json_mode=False,
             max_tokens=20,
         )
-        return text
 
 
 def parse_json_robust(text):
