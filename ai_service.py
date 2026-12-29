@@ -1,15 +1,17 @@
 import json
 import logging
+import re
 from google import genai
 from google.genai import types
+
+logger = logging.getLogger(__name__)
 
 MODELS = [
     "gemini-2.5-flash",
     "gemini-2.0-flash",
+    "gemini-2.5-flash-lite",
     "gemini-flash-latest",
 ]
-
-RETRYABLE_MARKERS = ("404", "429", "403", "not found", "quota", "permission", "exhausted")
 
 SYSTEM_INSTRUCTION = """
 You are an official DİM (State Examination Center of Azerbaijan) writing assessor for the 2027 English graduation exam.
@@ -63,25 +65,121 @@ Return ONLY valid JSON with exactly these keys:
 
 class GeminiClient:
     def __init__(self, api_key: str):
-        self.client = genai.Client(api_key=api_key)
+        try:
+            self.client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(timeout=60000)
+            )
+        except Exception:
+            self.client = genai.Client(api_key=api_key)
 
-    def generate_with_fallback(self, contents, config):
+    def _build_configs(self, *, system_instruction: str | None, json_mode: bool, max_output_tokens: int):
+        configs = []
+        for use_thinking_zero in (True, False):
+            kwargs = {"max_output_tokens": max_output_tokens}
+            if system_instruction:
+                kwargs["system_instruction"] = system_instruction
+            if json_mode:
+                kwargs["response_mime_type"] = "application/json"
+            if use_thinking_zero:
+                try:
+                    kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                except Exception:
+                    continue
+            try:
+                configs.append(types.GenerateContentConfig(**kwargs))
+            except Exception:
+                if "thinking_config" in kwargs:
+                    kwargs.pop("thinking_config")
+                    try:
+                        configs.append(types.GenerateContentConfig(**kwargs))
+                    except Exception:
+                        pass
+        if not configs:
+            configs = [types.GenerateContentConfig(max_output_tokens=max_output_tokens)]
+        return configs
+
+    def generate_content(self, contents, *, system_instruction=None, json_mode=False, max_output_tokens=2048):
+        configs = self._build_configs(
+            system_instruction=system_instruction,
+            json_mode=json_mode,
+            max_output_tokens=max_output_tokens,
+        )
         last_error = None
         for model in MODELS:
-            try:
-                logging.info("Trying Gemini model: %s", model)
-                return self.client.models.generate_content(
-                    model=model, contents=contents, config=config
-                )
-            except Exception as exc:
-                err = str(exc).lower()
-                if any(marker in err for marker in RETRYABLE_MARKERS):
-                    logging.warning("Model %s failed with retryable error: %s", model, exc)
+            for config in configs:
+                try:
+                    logger.info("Trying Gemini model=%s", model)
+                    response = self.client.models.generate_content(
+                        model=model,
+                        contents=contents,
+                        config=config,
+                    )
+                    try:
+                        text = response.text
+                    except Exception:
+                        text = None
+                    if text and text.strip():
+                        return response
+                    logger.warning("Empty response from %s, trying next variant", model)
+                    last_error = ValueError("Empty response")
+                except Exception as exc:
+                    if isinstance(exc, (TypeError, AttributeError, NameError, KeyError)):
+                        logger.exception("Programming/SDK error in Gemini call")
+                        raise
+                    logger.warning("Gemini error model=%s: %s", model, exc)
                     last_error = exc
-                    continue
-                logging.exception("Non-retryable Gemini error on model %s", model)
-                raise
         raise last_error or RuntimeError("All Gemini models failed")
+
+
+def parse_json_robust(text: str) -> dict:
+    if not text:
+        raise ValueError("Empty JSON text")
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        data = json.loads(cleaned)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    match = re.search(r"\{.*\}", cleaned, re.S)
+    if match:
+        candidate = match.group(0)
+        candidate = re.sub(r",\s*([}\]])", r"\1", candidate)
+        data = json.loads(candidate)
+        if isinstance(data, dict):
+            return data
+    raise ValueError(f"Could not parse JSON: {text[:200]}")
+
+
+def normalize_result(data: dict) -> dict:
+    def as_str(v):
+        if v is None:
+            return "—"
+        if isinstance(v, list):
+            return "; ".join(str(x) for x in v)
+        return str(v)
+
+    structure = data.get("structure") if isinstance(data.get("structure"), dict) else {}
+    return {
+        "score_a": data.get("score_a", 0),
+        "score_b": data.get("score_b", 0),
+        "score_c": data.get("score_c", 0),
+        "score_d": data.get("score_d", 0),
+        "structure": {
+            "topic_sentence": bool(structure.get("topic_sentence", False)),
+            "two_supporting_ideas": bool(structure.get("two_supporting_ideas", False)),
+            "both_sides": bool(structure.get("both_sides", False)),
+            "concluding_sentence": bool(structure.get("concluding_sentence", False)),
+        },
+        "strengths": as_str(data.get("strengths")),
+        "problems": as_str(data.get("problems")),
+        "advice": as_str(data.get("advice")),
+        "improved_first_sentence": as_str(data.get("improved_first_sentence")),
+    }
 
 
 def evaluate_essay(client: GeminiClient, topic: str, essay: str, language_label: str) -> dict:
@@ -90,41 +188,49 @@ def evaluate_essay(client: GeminiClient, topic: str, essay: str, language_label:
         f"The topic and essay are in English.\n\n"
         f"TOPIC:\n{topic}\n\nESSAY:\n{essay}"
     )
-    config = types.GenerateContentConfig(
+    response = client.generate_content(
+        contents=[types.Part(text=prompt)],
         system_instruction=SYSTEM_INSTRUCTION,
-        response_mime_type="application/json",
-        thinking_config=types.ThinkingConfig(thinking_budget=0),
-        max_output_tokens=2000,
+        json_mode=True,
+        max_output_tokens=2048,
     )
-
-    response = client.generate_with_fallback([prompt], config)
     text = response.text
     if not text:
-        logging.warning("Empty AI response, retrying once")
-        response = client.generate_with_fallback([prompt], config)
-        text = response.text
-    if not text:
         raise ValueError("AI returned an empty response")
-
-    return json.loads(text)
+    data = parse_json_robust(text)
+    return normalize_result(data)
 
 
 def ocr_image(client: GeminiClient, image_bytes: bytes, mime_type: str) -> str:
     prompt = "Extract all text from this image. Return only the extracted text, nothing else."
-    config = types.GenerateContentConfig(
-        thinking_config=types.ThinkingConfig(thinking_budget=0),
+    contents = [
+        types.Part(text=prompt),
+        types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+    ]
+    response = client.generate_content(
+        contents=contents,
         max_output_tokens=1500,
     )
-    contents = [prompt, types.Part.from_bytes(data=image_bytes, mime_type=mime_type)]
-    response = client.generate_with_fallback(contents, config)
     return (response.text or "").strip()
 
 
+def _to_float(v, default=0.0) -> float:
+    try:
+        return float(v)
+    except Exception:
+        return default
+
+
 def apply_cascade(scores: dict, word_count: int) -> dict:
-    a = float(scores.get("score_a", 0))
-    b = float(scores.get("score_b", 0))
-    c = float(scores.get("score_c", 0))
-    d = float(scores.get("score_d", 0))
+    a = _to_float(scores.get("score_a", 0))
+    b = _to_float(scores.get("score_b", 0))
+    c = _to_float(scores.get("score_c", 0))
+    d = _to_float(scores.get("score_d", 0))
+
+    a = min(1.0, max(0.0, a))
+    b = min(2.0, max(0.0, b))
+    c = min(1.0, max(0.0, c))
+    d = min(1.0, max(0.0, d))
 
     if word_count < 70:
         a = 0.0
