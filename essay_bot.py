@@ -1,209 +1,369 @@
 import asyncio
 import logging
 import os
-import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from dotenv import load_dotenv
-from telegram import (
-    Update, InlineKeyboardButton, InlineKeyboardMarkup,
-    ReplyKeyboardMarkup, KeyboardButton,
-)
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
-    MessageHandler, filters, ContextTypes, ApplicationHandlerStop,
+    MessageHandler, filters, ContextTypes,
 )
 
 import database
 from ai_service import GeminiClient, evaluate_essay, ocr_image, apply_cascade
 
 load_dotenv()
-
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-)
+logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-DONATE_KAPITAL = os.getenv("DONATE_KAPITAL", "")
-DONATE_ABB = os.getenv("DONATE_ABB", "")
+TOKEN = os.getenv("TELEGRAM_TOKEN", "")
+GEMINI_KEY = os.getenv("GEMINI_API_KEY", "")
+DON_K = os.getenv("DONATE_KAPITAL", "")
+DON_A = os.getenv("DONATE_ABB", "")
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 
-ai_client = GeminiClient(GEMINI_API_KEY) if GEMINI_API_KEY else None
-
+ai = GeminiClient(GEMINI_KEY) if GEMINI_KEY else None
 LANG_LABELS = {"az": "Azərbaycan dili", "ru": "Русский язык", "en": "English"}
+LANG_IDX = {"ru": 0, "az": 1, "en": 2}
 
-TEXTS = {
-    "ru": {
-        "choose_lang": "Выбери язык объяснений. Тема и эссе всегда на английском.",
-        "lang_chosen": "Язык объяснений: {lang}.\nТеперь пришли ТЕМУ эссе (вопрос) — текстом или фото.",
-        "menu_hint": "Меню всегда внизу экрана 👇",
-        "topic_accepted": "Тема принята. Теперь пришли сам абзац (эссе) — текстом или фото.\nМинимум 100 слов, один абзац.",
-        "looks_like_essay_need_topic": "Похоже, это эссе, но сначала нужна ТЕМА (вопрос). Пришли тему — текстом или фото.",
-        "too_short": "Слишком короткий текст: {n} слов. Минимум для оценки — 70, а для полного балла по заданию — 100. Пришли текст длиннее.",
-        "no_ai": "AI-ключ не настроен. Сообщи администратору.",
-        "checking": "Проверяю эссе…",
-        "eval_failed": "Не удалось получить оценку. Попробуй ещё раз через минуту.",
-        "send_text_or_photo": "Пришли текст или фото (можно как документ).",
-        "no_ai_ocr": "AI-ключ не настроен, распознавание фото недоступно.",
-        "reading_image": "Читаю изображение…",
-        "ocr_failed": "Не удалось распознать текст. Пришли фото почётче или напечатай текст.",
-        "no_text_on_photo": "На фото не найден текст. Пришли фото почётче или напечатай текст.",
-        "btn_new": "Проверить новое эссе",
-        "btn_change": "Сменить язык",
-        "btn_donate": "Поддержать",
-        "result_title": "📝 Результат проверки",
-        "lang_label": "Язык объяснений: {lang}",
-        "word_count": "Количество слов: {n}",
-        "total_score": "Итоговый балл: {s} / 5",
-        "A_label": "A. Выполнение задания: {s} / 1",
-        "B_label": "B. Раскрытие темы и логика: {s} / 2",
-        "C_label": "C. Грамматика: {s} / 1",
-        "D_label": "D. Словарный запас: {s} / 1",
-        "structure_title": "Структура:",
-        "topic_sentence": "— Topic sentence: {v}",
-        "two_supporting": "— Две поддерживающие идеи: {v}",
-        "both_sides": "— Обе стороны: {v}",
-        "concluding": "— Concluding sentence: {v}",
-        "strengths": "Сильные стороны:",
-        "problems": "Проблемы:",
-        "advice": "Что сделать:",
-        "improved_first": "Улучшенный вариант первого предложения:",
-        "progress_title": "📈 Твой прогресс:",
-        "first_score": "— Первый балл: {s} / 5",
-        "last_score": "— Последний балл: {s} / 5",
-        "diff": "— Разница: {s:+.2f}",
-        "improvement": "— Улучшение: {s:+.1f}%",
-        "checks_total": "— Проверок всего: {n}",
-        "disclaimer": "⚠️ Это тренировочный ориентир, а не официальный балл DİM.",
-        "new_topic": "Пришли ТЕМУ нового эссе — текстом или фото.",
-        "choose_new_lang": "Выбери новый язык объяснений:",
-        "donate_not_configured": "Реквизиты для поддержки пока не настроены.",
-        "donate_thanks": "Спасибо за поддержку ❤️",
-        "kapital_label": "Kapital Bank: {v}",
-        "abb_label": "ABB Bank kartı: {v}",
-        "stats_title": "📊 СТАТИСТИКА БОТА",
-        "total_users": "👥 Всего пользователей: {n}",
-        "total_checks": "📝 Всего проверок: {n}",
-        "with_progress": "📈 С прогрессом (≥2 проверки): {n}",
-        "improvement_section": "── Улучшение (только с прогрессом) ──",
-        "avg_first": "Средний первый балл: {s} / 5",
-        "avg_last": "Средний последний балл: {s} / 5",
-        "avg_diff": "Средний прирост: {s:+.2f}",
-        "avg_pct": "Среднее улучшение: {s:+.1f}%",
-        "improved": "📈 Улучшили: {n}",
-        "worsened": "📉 Ухудшили: {n}",
-        "stayed": "➖ Без изменений: {n}",
-        "recent_users": "── Последние 10 пользователей ──",
-        "checks_word": "проверок",
-        "no_access": "Эта команда только для администратора.",
-        "unknown_command": "Неизвестная команда. Напиши /start, чтобы начать.",
-    },
-    "az": {
-        "choose_lang": "İzah dilini seçin. Mövzu və esse həmişə ingilis dilində olur.",
-        "lang_chosen": "İzah dili: {lang}.\nİndi essenin MÖVZUSUNU (sualı) göndər — mətn və ya foto.",
-        "menu_hint": "Menyu həmişə ekranın altındadır 👇",
-        "topic_accepted": "Mövzu qəbul edildi. İndi abzasın özünü (essenı) göndər — mətn və ya foto.\nMinimum 100 söz, bir abzas.",
-        "looks_like_essay_need_topic": "Bu esse kimi görünür, amma əvvəlcə MÖVZU (sual) lazımdır. Mövzunu göndər — mətn və ya foto.",
-        "too_short": "Mətn çox qısadır: {n} söz. Qiymətləndirmə üçün minimum 70, tam bal üçün 100 söz lazımdır. Daha uzun mətn göndər.",
-        "no_ai": "AI açarı quraşdırılmayıb. Administratora xəbər ver.",
-        "checking": "Esse yoxlanılır…",
-        "eval_failed": "Qiymət almaq alınmadı. Bir dəqiqədən sonra yenidən cəhd et.",
-        "send_text_or_photo": "Mətn və ya foto göndər (sənəd kimi də olar).",
-        "no_ai_ocr": "AI açarı quraşdırılmayıb, foto tanıma əlçatan deyil.",
-        "reading_image": "Şəkil oxunur…",
-        "ocr_failed": "Mətni tanımaq alınmadı. Daha aydın foto göndər və ya mətni yaz.",
-        "no_text_on_photo": "Şəkildə mətn tapılmadı. Daha aydın foto göndər və ya mətni yaz.",
-        "btn_new": "Yeni esseni yoxla",
-        "btn_change": "Dili dəyiş",
-        "btn_donate": "Dəstək ol",
-        "result_title": "📝 Yoxlama nəticəsi",
-        "lang_label": "İzah dili: {lang}",
-        "word_count": "Söz sayı: {n}",
-        "total_score": "Yekun bal: {s} / 5",
-        "A_label": "A. Tapşırığın icrası: {s} / 1",
-        "B_label": "B. Mövzunun açılışı və məntiq: {s} / 2",
-        "C_label": "C. Qrammatika: {s} / 1",
-        "D_label": "D. Lüğət ehtiyatı: {s} / 1",
-        "structure_title": "Struktur:",
-        "topic_sentence": "— Topic sentence: {v}",
-        "two_supporting": "— İki dəstəkləyici ideya: {v}",
-        "both_sides": "— Hər iki tərəf: {v}",
-        "concluding": "— Concluding sentence: {v}",
-        "strengths": "Güclü tərəflər:",
-        "problems": "Problemlər:",
-        "advice": "Nə etməli:",
-        "improved_first": "Birinci cümlənin yaxşılaşdırılmış variantı:",
-        "progress_title": "📈 Sənin irəliləyişin:",
-        "first_score": "— İlk bal: {s} / 5",
-        "last_score": "— Son bal: {s} / 5",
-        "diff": "— Fərq: {s:+.2f}",
-        "improvement": "— Yaxşılaşma: {s:+.1f}%",
-        "checks_total": "— Ümumi yoxlama: {n}",
-        "disclaimer": "⚠️ Bu təlim yönümlü göstəricidir, rəsmi DİM balı deyil.",
-        "new_topic": "Yeni essenin MÖVZUSUNU göndər — mətn və ya foto.",
-        "choose_new_lang": "Yeni izah dilini seç:",
-        "donate_not_configured": "Dəstək rekvizitləri hələ quraşdırılmayıb.",
-        "donate_thanks": "Dəstəyə görə təşəkkür ❤️",
-        "kapital_label": "Kapital Bank: {v}",
-        "abb_label": "ABB Bank kartı: {v}",
-        "stats_title": "📊 BOT STATİSTİKASI",
-        "total_users": "👥 Ümumi istifadəçi: {n}",
-        "total_checks": "📝 Ümumi yoxlama: {n}",
-        "with_progress": "📈 İrəliləyişi olan (≥2 yoxlama): {n}",
-        "improvement_section": "── Yaxşılaşma (yalnız irəliləyişi olanlar) ──",
-        "avg_first": "Orta ilk bal: {s} / 5",
-        "avg_last": "Orta son bal: {s} / 5",
-        "avg_diff": "Orta artım: {s:+.2f}",
-        "avg_pct": "Orta yaxşılaşma: {s:+.1f}%",
-        "improved": "📈 Yaxşılaşdı: {n}",
-        "worsened": "📉 Pisləşdi: {n}",
-        "stayed": "➖ Dəyişmədi: {n}",
-        "recent_users": "── Son 10 istifadəçi ──",
-        "checks_word": "yoxlama",
-        "no_access": "Bu əmr yalnız administrator üçündür.",
-        "unknown_command": "Naməlum əmr. Başlamaq üçün /start yaz.",
-    },
-    "en": {
-        "choose_lang": "Choose the explanation language. Topic and essay are always in English.",
-        "lang_chosen": "Explanation language: {lang}.\nNow send the essay TOPIC (question) — as text or photo.",
-        "menu_hint": "Menu is always at the bottom 👇",
-        "topic_accepted": "Topic accepted. Now send the paragraph (essay) itself — as text or photo.\nMinimum 100 words, one paragraph.",
-        "looks_like_essay_need_topic": "This looks like an essay, but first I need the TOPIC (question). Send the topic — text or photo.",
-        "too_short": "Text is too short: {n} words. Minimum for scoring is 70, for full task marks — 100. Send a longer text.",
-        "no_ai": "AI key is not configured. Notify the administrator.",
-        "checking": "Checking the essay…",
-        "eval_failed": "Could not get a score. Try again in a minute.",
-        "send_text_or_photo": "Send text or a photo (a document is fine too).",
-        "no_ai_ocr": "AI key is not configured, photo recognition is unavailable.",
-        "reading_image": "Reading the image…",
-        "ocr_failed": "Could not recognise the text. Send a clearer photo or type the text.",
-        "no_text_on_photo": "No text found on the photo. Send a clearer photo or type the text.",
-        "btn_new": "Check new essay",
-        "btn_change": "Change language",
-        "btn_donate": "Donate",
-        "result_title": "📝 Check result",
-        "lang_label": "Explanation language: {lang}",
-        "word_count": "Word count: {n}",
-        "total_score": "Total score: {s} / 5",
-        "A_label": "A. Task fulfilment: {s} / 1",
-        "B_label": "B. Content and logic: {s} / 2",
-        "C_label": "C. Grammar: {s} / 1",
-        "D_label": "D. Vocabulary: {s} / 1",
-        "structure_title": "Structure:",
-        "topic_sentence": "— Topic sentence: {v}",
-        "two_supporting": "— Two supporting ideas: {v}",
-        "both_sides": "— Both sides: {v}",
-        "concluding": "— Concluding sentence: {v}",
-        "strengths": "Strengths:",
-        "problems": "Problems:",
-        "advice": "What to do:",
-        "improved_first": "Improved version of the first sentence:",
-        "progress_title": "📈 Your progress:",
-        "first_score": "— First score: {s} / 5",
-        "last_score": "— Last score: {s} / 5",
-        "diff": "— Difference: {s:+.2f}",
-        "
+# Компактный словарь: (ru, az, en)
+M = {
+    "choose": ("Выбери язык объяснений. Тема и эссе всегда на английском.",
+               "İzah dilini seçin. Mövzu və esse həmişə ingilis dilində.",
+               "Choose explanation language. Topic and essay are always in English."),
+    "lang_set": ("Язык: {lang}. Пришли ТЕМУ эссе (вопрос) — текстом или фото.",
+                 "Dil: {lang}. Essenin MÖVZUSUNU göndər — mətn və ya foto.",
+                 "Language: {lang}. Send the TOPIC — text or photo."),
+    "topic_ok": ("Тема принята. Пришли сам абзац (эссе) — текстом или фото. Минимум 100 слов.",
+                 "Mövzu qəbul edildi. İndi abzası (essenı) göndər — mətn və ya foto. Min 100 söz.",
+                 "Topic accepted. Send the paragraph (essay) — text or photo. Min 100 words."),
+    "too_short": ("Слишком коротко: {n} слов. Нужно минимум 70 (для полного балла 100).",
+                  "Çox qısa: {n} söz. Min 70 (tam bal üçün 100) lazımdır.",
+                  "Too short: {n} words. Min 70 (100 for full marks)."),
+    "checking": ("Проверяю эссе…", "Esse yoxlanılır…", "Checking essay…"),
+    "reading": ("Читаю изображение…", "Şəkil oxunur…", "Reading image…"),
+    "err_ocr": ("Не удалось распознать текст. Пришли фото чётче или напечатай.",
+                "Mətn tanınmadı. Daha aydın foto göndər və ya yaz.",
+                "OCR failed. Send clearer photo or type text."),
+    "err_ai": ("Ошибка AI. Попробуй ещё раз через минуту.",
+               "AI xətası. Bir dəqiqədən sonra cəhd et.",
+               "AI error. Try again in a minute."),
+    "no_ai": ("AI-ключ не настроен.", "AI açarı yoxdur.", "AI key not configured."),
+    "send_media": ("Пришли текст или фото.", "Mətn və ya foto göndər.", "Send text or photo."),
+    "res_title": ("📝 Результат проверки", "📝 Yoxlama nəticəsi", "📝 Check result"),
+    "words": ("Слов: {n}", "Sözlər: {n}", "Words: {n}"),
+    "total": ("Итог: {s} / 5", "Yekun: {s} / 5", "Total: {s} / 5"),
+    "A": ("A. Задание: {s}/1", "A. Tapşırıq: {s}/1", "A. Task: {s}/1"),
+    "B": ("B. Логика: {s}/2", "B. Məntiq: {s}/2", "B. Content: {s}/2"),
+    "C": ("C. Грамматика: {s}/1", "C. Qrammatika: {s}/1", "C. Grammar: {s}/1"),
+    "D": ("D. Лексика: {s}/1", "D. Lüğət: {s}/1", "D. Vocabulary: {s}/1"),
+    "struct": ("Структура:", "Struktur:", "Structure:"),
+    "st_t": ("Topic sentence: {v}", "Topic sentence: {v}", "Topic sentence: {v}"),
+    "st_2": ("2 идеи: {v}", "2 ideya: {v}", "2 ideas: {v}"),
+    "st_b": ("Обе стороны: {v}", "Hər iki tərəf: {v}", "Both sides: {v}"),
+    "st_c": ("Вывод: {v}", "Nəticə: {v}", "Conclusion: {v}"),
+    "str": ("Сильные стороны:", "Güclü tərəflər:", "Strengths:"),
+    "prob": ("Проблемы:", "Problemlər:", "Problems:"),
+    "adv": ("Что сделать:", "Nə etməli:", "Advice:"),
+    "imp": ("Улучшенное 1-е предложение:", "Yaxşılaşdırılmış 1-ci cümlə:", "Improved first sentence:"),
+    "prog": ("📈 Прогресс: первый {f} → последний {l} (разница {d:+.2f}, {p:+.1f}%), проверок: {c}",
+             "📈 İrəliləyiş: ilk {f} → son {l} (fərq {d:+.2f}, {p:+.1f}%), yoxlama: {c}",
+             "📈 Progress: first {f} → last {l} (diff {d:+.2f}, {p:+.1f}%), checks: {c}"),
+    "disc": ("⚠️ Тренировочный ориентир, не официальный балл DİM.",
+             "⚠️ Təlim göstəricisidir, rəsmi DİM balı deyil.",
+             "⚠️ Practice guide, not official DİM score."),
+    "new": ("Новое эссе", "Yeni esse", "New essay"),
+    "chg": ("Сменить язык", "Dili dəyiş", "Change language"),
+    "don": ("❤️ Поддержать", "❤️ Dəstək", "❤️ Donate"),
+    "new_topic": ("Пришли ТЕМУ нового эссе — текстом или фото.",
+                  "Yeni essenin MÖVZUSUNU göndər — mətn və ya foto.",
+                  "Send TOPIC of new essay — text or photo."),
+    "choose_new": ("Выбери язык:", "Dili seç:", "Choose language:"),
+    "don_none": ("Реквизиты пока не настроены.", "Rekvizitlər hələ yoxdur.", "Donation details not configured."),
+    "don_thx": ("Спасибо за поддержку ❤️", "Dəstəyə təşəkkür ❤️", "Thank you ❤️"),
+    "kap": ("Kapital Bank: {v}", "Kapital Bank: {v}", "Kapital Bank: {v}"),
+    "abb": ("ABB Bank: {v}", "ABB Bank: {v}", "ABB Bank: {v}"),
+    "st_title": ("📊 Статистика", "📊 Statistika", "📊 Statistics"),
+    "st_u": ("Пользователей: {n}", "İstifadəçi: {n}", "Users: {n}"),
+    "st_c": ("Проверок: {n}", "Yoxlama: {n}", "Checks: {n}"),
+    "st_p": ("С прогрессом: {n}", "İrəliləyişlə: {n}", "With progress: {n}"),
+    "st_avg": ("Средний: {f} → {l} (Δ {d:+.2f}, {p:+.1f}%)", "Orta: {f} → {l} (Δ {d:+.2f}, {p:+.1f}%)", "Average: {f} → {l} (Δ {d:+.2f}, {p:+.1f}%)"),
+    "st_up": ("Улучшили: {n}, ухудшили: {m}, без изменений: {k}", "Yaxşılaşdı: {n}, pisləşdi: {m}, dəyişmədi: {k}", "Improved: {n}, worsened: {m}, unchanged: {k}"),
+    "no_admin": ("Только для админа.", "Yalnız admin üçün.", "Admin only."),
+}
+
+
+def t(lang, key, **kw):
+    s = M[key][LANG_IDX.get(lang, 0)]
+    return s.format(**kw) if kw else s
+
+
+def main_kb(lang):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(t(lang, "new"), callback_data="new_essay"),
+        InlineKeyboardButton(t(lang, "chg"), callback_data="change_lang"),
+        InlineKeyboardButton(t(lang, "don"), callback_data="donate"),
+    ]])
+
+
+def lang_kb():
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("Azərbaycan dili", callback_data="lang_az"),
+        InlineKeyboardButton("Русский язык", callback_data="lang_ru"),
+        InlineKeyboardButton("English", callback_data="lang_en"),
+    ]])
+
+
+def bottom_kb():
+    return ReplyKeyboardMarkup([[
+        KeyboardButton("❤️ Поддержать / Dəstək / Donate"),
+    ]], resize_keyboard=True)
+
+
+async def reply(update, text, lang=None, kb=None):
+    await update.message.reply_text(
+        text,
+        reply_markup=kb or (main_kb(lang) if lang else None),
+    )
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    u = update.effective_user
+    await database.save_user(u.id, u.username, u.first_name)
+    await database.set_state(u.id, "choose_lang", None)
+    await update.message.reply_text(
+        t("ru", "choose") + "\nChoose / Выбери / Seç:",
+        reply_markup=lang_kb(),
+    )
+    await update.message.reply_text("Меню внизу 👇", reply_markup=bottom_kb())
+
+
+async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS:
+        return
+    lang = await database.get_language(update.effective_user.id)
+    s = await database.get_admin_stats()
+    recent = await database.get_recent_users(10)
+    lines = [
+        t(lang, "st_title"),
+        t(lang, "st_u", n=s["users"]),
+        t(lang, "st_c", n=s["checks"]),
+        t(lang, "st_p", n=s["with_progress"]),
+        t(lang, "st_avg", f=s["avg_first"], l=s["avg_last"], d=s["avg_diff"], p=s["avg_pct"]),
+        t(lang, "st_up", n=s["improved"], m=s["worsened"], k=s["stayed"]),
+    ]
+    for u in recent:
+        uname = f"@{u['username']}" if u["username"] else (u["first_name"] or str(u["user_id"]))
+        lines.append(f"• {uname} — {u['checks']}")
+    await reply(update, "\n".join(lines), lang=lang)
+
+
+async def cb_lang(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    lang = q.data.replace("lang_", "")
+    uid = q.from_user.id
+    await database.set_language(uid, lang)
+    await database.set_state(uid, "waiting_topic", None)
+    await q.edit_message_text(t(lang, "lang_set", lang=LANG_LABELS[lang]), reply_markup=main_kb(lang))
+
+
+async def cb_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    lang = await database.get_language(uid)
+    await database.set_state(uid, "waiting_topic", None)
+    await q.edit_message_text(t(lang, "new_topic"), reply_markup=main_kb(lang))
+
+
+async def cb_change(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    lang = await database.get_language(uid)
+    await database.set_state(uid, "choose_lang", None)
+    await q.edit_message_text(t(lang, "choose_new"), reply_markup=lang_kb())
+
+
+async def show_donate(update, lang, edit=False):
+    parts = []
+    if DON_K:
+        parts.append(t(lang, "kap", v=DON_K))
+    if DON_A:
+        parts.append(t(lang, "abb", v=DON_A))
+    text = t(lang, "don_thx") + "\n\n" + "\n".join(parts) if parts else t(lang, "don_none")
+    if edit:
+        await update.callback_query.edit_message_text(text, reply_markup=main_kb(lang))
+    else:
+        await update.message.reply_text(text, reply_markup=main_kb(lang))
+
+
+async def cb_donate(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    lang = await database.get_language(q.from_user.id)
+    await show_donate(update, lang, edit=True)
+
+
+async def get_content_text(update, lang):
+    msg = update.message
+    if msg.text and msg.text.strip():
+        return msg.text.strip()
+    data, mime = None, None
+    if msg.photo:
+        f = await context_get_file(update, msg.photo[-1].file_id)
+        data, mime = f, "image/jpeg"
+    elif msg.document and msg.document.mime_type and msg.document.mime_type.startswith("image/"):
+        f = await context_get_file(update, msg.document.file_id)
+        data, mime = f, msg.document.mime_type
+    if not data:
+        await reply(update, t(lang, "send_media"), lang=lang)
+        return None
+    if not ai:
+        await reply(update, t(lang, "no_ai"), lang=lang)
+        return None
+    await reply(update, t(lang, "reading"), lang=lang)
+    try:
+        text = await asyncio.to_thread(ocr_image, ai, data, mime)
+    except Exception:
+        logger.exception("OCR failed")
+        await reply(update, t(lang, "err_ocr"), lang=lang)
+        return None
+    if not text:
+        await reply(update, t(lang, "err_ocr"), lang=lang)
+        return None
+    return text
+
+
+async def context_get_file(update, file_id):
+    # helper with context saved in update.bot_data? we pass via closure not possible; use bot directly
+    f = await update.get_bot().get_file(file_id)
+    return bytes(await f.download_as_bytearray())
+
+
+async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    txt = (update.message.text or "").strip()
+    low = txt.lower()
+
+    if "поддержать" in low or "dəstək" in low or "donate" in low:
+        lang = await database.get_language(uid)
+        await show_donate(update, lang, edit=False)
+        return
+    if low == "/start":
+        return
+    if low == "/stats":
+        return
+
+    lang = await database.get_language(uid)
+    state, topic = await database.get_state(uid)
+
+    if state == "choose_lang" or not state:
+        await reply(update, t(lang, "choose"), kb=lang_kb())
+        return
+
+    text = await get_content_text(update, lang)
+    if not text:
+        return
+
+    if state == "waiting_topic":
+        await database.set_state(uid, "waiting_essay", text)
+        await reply(update, t(lang, "topic_ok"), lang=lang)
+        return
+
+    # state == waiting_essay
+    wc = len(text.split())
+    if wc < 70:
+        await reply(update, t(lang, "too_short", n=wc), lang=lang)
+        return
+    if not ai:
+        await reply(update, t(lang, "no_ai"), lang=lang)
+        return
+    await reply(update, t(lang, "checking"), lang=lang)
+    try:
+        raw = await asyncio.to_thread(evaluate_essay, ai, topic or "", text, LANG_LABELS.get(lang, "ru"))
+    except Exception:
+        logger.exception("Eval failed")
+        await reply(update, t(lang, "err_ai"), lang=lang)
+        return
+
+    scores = apply_cascade(raw, wc)
+    await database.save_submission(uid, topic or "", text, scores, wc)
+    metrics = await database.get_user_metrics(uid)
+
+    st = raw.get("structure", {})
+    lines = [
+        t(lang, "res_title"),
+        t(lang, "words", n=wc),
+        t(lang, "total", s=scores["total"]),
+        "",
+        t(lang, "A", s=scores["a"]),
+        t(lang, "B", s=scores["b"]),
+        t(lang, "C", s=scores["c"]),
+        t(lang, "D", s=scores["d"]),
+        "",
+        t(lang, "struct"),
+        t(lang, "st_t", v="✅" if st.get("topic_sentence") else "❌"),
+        t(lang, "st_2", v="✅" if st.get("two_supporting_ideas") else "❌"),
+        t(lang, "st_b", v="✅" if st.get("both_sides") else "❌"),
+        t(lang, "st_c", v="✅" if st.get("concluding_sentence") else "❌"),
+        "",
+        t(lang, "str"), raw.get("strengths", "—"),
+        "", t(lang, "prob"), raw.get("problems", "—"),
+        "", t(lang, "adv"), raw.get("advice", "—"),
+        "", t(lang, "imp"), raw.get("improved_first_sentence", "—"),
+    ]
+    if metrics:
+        lines += ["", t(lang, "prog", f=metrics["first"], l=metrics["last"],
+                         d=metrics["diff"], p=metrics["percent"], c=metrics["count"])]
+    lines += ["", t(lang, "disc")]
+    await reply(update, "\n".join(lines), lang=lang)
+    await database.set_state(uid, "waiting_topic", None)
+
+
+class Health(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *a):
+        pass
+
+
+def run_health():
+    port = int(os.environ.get("PORT", "10000"))
+    srv = HTTPServer(("0.0.0.0", port), Health)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    logger.info("Health on port %s", port)
+
+
+def main():
+    if not TOKEN:
+        raise RuntimeError("TELEGRAM_TOKEN not set")
+    if not GEMINI_KEY:
+        logger.warning("GEMINI_API_KEY not set")
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    loop.run_until_complete(database.init_db())
+    run_health()
+
+    app = Application.builder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("stats", stats_cmd))
+    app.add_handler(CallbackQueryHandler(cb_lang, pattern="^lang_"))
+    app.add_handler(CallbackQueryHandler(cb_new, pattern="^new_essay$"))
+    app.add_handler(CallbackQueryHandler(cb_change, pattern="^change_lang$"))
+    app.add_handler(CallbackQueryHandler(cb_donate, pattern="^donate$"))
+    app.add_handler(MessageHandler(
+        (filters.TEXT & ~filters.COMMAND) | filters.PHOTO | filters.Document.IMAGE,
+        on_message
+    ))
+    logger.info("Bot started")
+    app.run_polling(drop_pending_updates=False)
+
+
+if __name__ == "__main__":
+    main()
