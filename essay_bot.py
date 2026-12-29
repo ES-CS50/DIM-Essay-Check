@@ -150,6 +150,28 @@ M = {
     "too_fast": ("Слишком часто. Подожди немного и попробуй снова.",
                  "Çox tez-tez. Bir az gözlə və yenidən cəhd et.",
                  "Too fast. Wait a little and try again."),
+    "consent_text": (
+        "⚠️ Важно (18+ / приватность)\n\n"
+        "• Бот использует Google Gemini API. По условиям Google сервис предназначен для пользователей 18+.\n"
+        "• На бесплатном тарифе Google может использовать отправленные тексты для улучшения моделей.\n"
+        "• Не отправляй личные данные (адрес, телефон, паспорт, реальное имя).\n"
+        "• Оценка — тренировочная, не официальный балл DİM.\n\n"
+        "Нажимая «Понятно», ты подтверждаешь, что тебе 18+ или у тебя есть согласие родителей/опекуна, "
+        "и соглашаешься с этими условиями.",
+        "⚠️ Vacib (18+ / məxfilik)\n\n"
+        "• Bot Google Gemini API-dən istifadə edir. Google şərtlərinə görə servis 18+ istifadəçilər üçündür.\n"
+        "• Pulsuz tarifdə Google göndərilən mətnləri modelləri yaxşılaşdırmaq üçün istifadə edə bilər.\n"
+        "• Şəxsi məlumat göndərmə (ünvan, telefon, pasport, əsl ad).\n"
+        "• Qiymət təlim xarakteri daşıyır, rəsmi DİM balı deyil.\n\n"
+        "«Anladım» düyməsini basmaqla 18+ olduğunu və ya valideynin razılığı olduğunu təsdiqləyirsən.",
+        "⚠️ Important (18+ / privacy)\n\n"
+        "• The bot uses Google Gemini API. Per Google terms, the service is for users 18+.\n"
+        "• On the free tier, Google may use submitted texts to improve models.\n"
+        "• Do not send personal data (address, phone, passport, real name).\n"
+        "• The score is a practice guide, not an official DİM score.\n\n"
+        "By pressing 'Got it', you confirm you are 18+ or have parental/guardian consent.",
+    ),
+    "consent_btn": ("✅ Понятно", "✅ Anladım", "✅ Got it"),
 }
 
 
@@ -181,6 +203,12 @@ def confirm_kb(lang):
     ]])
 
 
+def consent_kb(lang="ru"):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(t(lang, "consent_btn"), callback_data="consent_ok"),
+    ]])
+
+
 def bottom_kb():
     return ReplyKeyboardMarkup(
         [[KeyboardButton("❤️ Поддержать / Dəstək / Donate")]],
@@ -201,11 +229,34 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = update.effective_user
     await database.save_user(u.id, u.username, u.first_name)
     await database.clear_pending(u.id, "choose_lang", None)
+    consent = await database.get_consent(u.id)
+    if not consent:
+        await update.message.reply_text(
+            t("ru", "consent_text"),
+            reply_markup=consent_kb("ru"),
+        )
+        return
     await update.message.reply_text(
         t("ru", "choose") + "\nChoose / Выбери / Seç:",
         reply_markup=lang_kb(),
     )
     await update.message.reply_text(t("ru", "menu_bottom"), reply_markup=bottom_kb())
+
+
+async def cb_consent_ok(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    await database.set_consent(uid)
+    await q.edit_message_text(
+        t("ru", "choose") + "\nChoose / Выбери / Seç:",
+        reply_markup=lang_kb(),
+    )
+    await context.bot.send_message(
+        chat_id=q.message.chat.id,
+        text=t("ru", "menu_bottom"),
+        reply_markup=bottom_kb(),
+    )
 
 
 async def debug_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -475,6 +526,14 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(t(lang, "too_fast"), reply_markup=main_kb(lang))
             return
 
+        consent = await database.get_consent(uid)
+        if not consent:
+            await update.message.reply_text(
+                t(lang, "consent_text"),
+                reply_markup=consent_kb(lang),
+            )
+            return
+
         txt = (update.message.text or "").strip()
 
         if txt == "❤️ Поддержать / Dəstək / Donate":
@@ -575,6 +634,7 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("debug", debug_cmd))
+    app.add_handler(CallbackQueryHandler(cb_consent_ok, pattern="^consent_ok$"))
     app.add_handler(CallbackQueryHandler(cb_lang, pattern="^lang_"))
     app.add_handler(CallbackQueryHandler(cb_new, pattern="^new_essay$"))
     app.add_handler(CallbackQueryHandler(cb_change, pattern="^change_lang$"))
