@@ -22,6 +22,7 @@ async def init_db():
             await db.execute("ALTER TABLE users ADD COLUMN state TEXT DEFAULT 'choose_lang'")
         if "current_topic" not in cols:
             await db.execute("ALTER TABLE users ADD COLUMN current_topic TEXT")
+
         await db.execute("""
             CREATE TABLE IF NOT EXISTS submissions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -46,15 +47,20 @@ async def save_user(user_id, username, first_name):
             INSERT INTO users (user_id, username, first_name, state)
             VALUES (?, ?, ?, 'choose_lang')
             ON CONFLICT(user_id) DO UPDATE SET
-                username=excluded.username,
-                first_name=excluded.first_name
+                username = excluded.username,
+                first_name = excluded.first_name
         """, (user_id, username, first_name))
         await db.commit()
 
 
 async def set_language(user_id, lang):
+    # Пункт 4 ревью: UPSERT, чтобы пользователь не застревал после очистки базы
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
-        await db.execute("UPDATE users SET language=? WHERE user_id=?", (lang, user_id))
+        await db.execute("""
+            INSERT INTO users (user_id, language)
+            VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET language = excluded.language
+        """, (user_id, lang))
         await db.commit()
 
 
@@ -75,11 +81,15 @@ async def get_state(user_id):
 
 
 async def set_state(user_id, state, topic):
+    # Пункт 4 ревью: UPSERT вместо UPDATE
     async with aiosqlite.connect(DB_PATH, timeout=30) as db:
-        await db.execute(
-            "UPDATE users SET state=?, current_topic=? WHERE user_id=?",
-            (state, topic, user_id)
-        )
+        await db.execute("""
+            INSERT INTO users (user_id, state, current_topic)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                state = excluded.state,
+                current_topic = excluded.current_topic
+        """, (user_id, state, topic))
         await db.commit()
 
 
