@@ -170,7 +170,7 @@ class GeminiRESTClient:
         )
 
     def generate(self, parts, *, system_instruction=None, json_mode=False,
-                 max_tokens=2048, temperature=0.1):
+                 max_tokens=8192, temperature=0.1):
         """
         Возвращает (text, model_used).
         """
@@ -207,6 +207,11 @@ class GeminiRESTClient:
                     data = r.json()
                     cands = data.get("candidates") or []
                     if cands:
+                        # A cut-off answer must not be treated as a complete one
+                        reason = cands[0].get("finishReason")
+                        if reason not in (None, "STOP"):
+                            errors.append(f"{model}: incomplete answer ({reason})")
+                            continue
                         parts_out = cands[0].get("content", {}).get("parts", [])
                         text = "".join(p.get("text", "") for p in parts_out).strip()
                         if text:
@@ -248,7 +253,7 @@ class GeminiRESTClient:
         text, _ = self.generate(
             [{"text": "Reply with exactly one word: OK"}],
             json_mode=False,
-            max_tokens=20,
+            max_tokens=1024,
         )
         return text
 
@@ -259,7 +264,7 @@ class GeminiRESTClient:
                 {"inlineData": {"mimeType": "image/png", "data": TINY_PNG_B64}},
             ],
             json_mode=False,
-            max_tokens=20,
+            max_tokens=1024,
         )
         return text
 
@@ -355,7 +360,7 @@ def evaluate_essay(client, topic, essay, lang_label, word_count):
                 [{"text": user_prompt}],
                 system_instruction=SYSTEM_INSTRUCTION,
                 json_mode=True,
-                max_tokens=2048,
+                max_tokens=8192,
                 temperature=0.1,
             )
             data = parse_json_robust(text)
@@ -378,7 +383,7 @@ def ocr_image(client, image_bytes, mime_type):
             {"inlineData": {"mimeType": mime, "data": b64}},
         ],
         json_mode=False,
-        max_tokens=1500,
+        max_tokens=8192,
     )
     return text.strip()
 
