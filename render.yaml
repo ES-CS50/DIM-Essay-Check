@@ -12,6 +12,8 @@ services:
         sync: false
       - key: ADMIN_IDS
         sync: false
+      - key: DATABASE_URL
+        sync: false
       - key: DONATE_KAPITAL
         sync: false
       - key: DONATE_ABB
