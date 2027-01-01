@@ -1,18 +1,17 @@
 import os
 import asyncpg
 
-DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
-
 _pool = None
 
 
 async def get_pool():
     global _pool
     if _pool is None:
-        if not DATABASE_URL:
+        url = os.getenv("DATABASE_URL", "").strip()
+        if not url:
             raise RuntimeError("DATABASE_URL is not set")
         _pool = await asyncpg.create_pool(
-            DATABASE_URL,
+            url,
             min_size=1,
             max_size=5,
             command_timeout=30,
