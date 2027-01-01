@@ -78,7 +78,13 @@ M = {
                 "Mətn tanınmadı. Daha aydın foto göndər və ya yaz.",
                 "OCR failed. Send clearer photo or type text."),
     "err_ai": ("Ошибка AI: {e}", "AI xətası: {e}", "AI error: {e}"),
-    "err_eval": ("Не удалось оценить: {e}", "Qiymətləndirmə alınmadı: {e}", "Eval failed: {e}"),
+    "err_eval": ("Не удалось оценить эссе. Попробуй ещё раз чуть позже.",
+                 "Essenı qiymətləndirmək alınmadı. Bir az sonra yenidən cəhd et.",
+                 "Could not evaluate the essay. Please try again later."),
+    "btn_more": ("➕ Ещё страница", "➕ Daha bir səhifə", "➕ Add a page"),
+    "send_more": ("Пришли следующую часть эссе — фото или текстом.",
+                  "Essenin növbəti hissəsini göndər — foto və ya mətn.",
+                  "Send the next part of the essay — photo or text."),
     "no_ai": ("AI-ключ не настроен.", "AI açarı yoxdur.", "AI key not configured."),
     "send_media": ("Пришли текст или фото.", "Mətn və ya foto göndər.", "Send text or photo."),
     "res_title": ("📝 Результат проверки", "📝 Yoxlama nəticəsi", "📝 Check result"),
@@ -144,9 +150,6 @@ M = {
     "ocr_cancelled": ("Хорошо, пришли фото чётче или напечатай текст.",
                       "Yaxşı, daha aydın foto göndər və ya mətni yaz.",
                       "Okay, send a clearer photo or type the text."),
-    "confirm_pending": ("Сначала подтверди распознанный текст кнопками под сообщением выше.",
-                        "Əvvəlcə yuxarıdakı mesajın altındakı düymələrlə tanınmış mətni təsdiqlə.",
-                        "First confirm the recognised text with the buttons under the message above."),
     "too_fast": ("Слишком часто. Подожди немного и попробуй снова.",
                  "Çox tez-tez. Bir az gözlə və yenidən cəhd et.",
                  "Too fast. Wait a little and try again."),
@@ -196,11 +199,14 @@ def lang_kb():
     ]])
 
 
-def confirm_kb(lang):
-    return InlineKeyboardMarkup([[
+def confirm_kb(lang, kind="topic"):
+    rows = [[
         InlineKeyboardButton(t(lang, "btn_yes"), callback_data="ocr_yes"),
         InlineKeyboardButton(t(lang, "btn_no"), callback_data="ocr_no"),
-    ]])
+    ]]
+    if kind != "topic":
+        rows.append([InlineKeyboardButton(t(lang, "btn_more"), callback_data="ocr_more")])
+    return InlineKeyboardMarkup(rows)
 
 
 def consent_kb(lang="ru"):
@@ -355,7 +361,7 @@ async def cb_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = q.from_user.id
     lang = await database.get_language(uid)
     await database.clear_pending(uid, "waiting_topic", None)
-    await q.edit_message_text(t(lang, "new_topic"), reply_markup=main_kb(lang))
+    await q.message.reply_text(t(lang, "new_topic"), reply_markup=main_kb(lang))
 
 
 async def cb_change(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -364,27 +370,24 @@ async def cb_change(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = q.from_user.id
     lang = await database.get_language(uid)
     await database.clear_pending(uid, "choose_lang", None)
-    await q.edit_message_text(t(lang, "choose_new"), reply_markup=lang_kb())
+    await q.message.reply_text(t(lang, "choose_new"), reply_markup=lang_kb())
 
 
-async def show_donate(update, lang, edit=False):
+async def show_donate(message, lang):
     parts = []
     if DON_K:
         parts.append(t(lang, "kap", v=DON_K))
     if DON_A:
         parts.append(t(lang, "abb", v=DON_A))
     text = (t(lang, "don_thx") + "\n\n" + "\n".join(parts)) if parts else t(lang, "don_none")
-    if edit:
-        await update.callback_query.edit_message_text(text, reply_markup=main_kb(lang))
-    else:
-        await update.message.reply_text(text, reply_markup=main_kb(lang))
+    await message.reply_text(text, reply_markup=main_kb(lang))
 
 
 async def cb_donate(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     lang = await database.get_language(q.from_user.id)
-    await show_donate(update, lang, edit=True)
+    await show_donate(q.message, lang)
 
 
 async def download_file(context: ContextTypes.DEFAULT_TYPE, file_id: str) -> bytes:
@@ -434,7 +437,7 @@ async def get_content(update, context, lang):
 async def evaluate_and_reply(message, uid, lang, topic, essay, wc, send_checking=True):
     if not ai:
         await message.reply_text(t(lang, "no_ai"), reply_markup=main_kb(lang))
-        return
+        return False
     if send_checking:
         await message.reply_text(t(lang, "checking"), reply_markup=main_kb(lang))
     try:
@@ -444,8 +447,10 @@ async def evaluate_and_reply(message, uid, lang, topic, essay, wc, send_checking
     except Exception as e:
         logger.exception("Eval failed")
         err = f"{type(e).__name__}: {e}"[:400]
-        await message.reply_text(t(lang, "err_eval", e=err), reply_markup=main_kb(lang))
-        return
+        await message.reply_text(t(lang, "err_eval"), reply_markup=main_kb(lang))
+        if uid in ADMIN_IDS:
+            await message.reply_text(t(lang, "err_ai", e=err), reply_markup=main_kb(lang))
+        return False
 
     scores = apply_cascade(raw, wc)
     await database.save_submission(uid, topic or "", essay, scores, wc, model_used)
@@ -479,6 +484,7 @@ async def evaluate_and_reply(message, uid, lang, topic, essay, wc, send_checking
     lines += ["", t(lang, "disc")]
     await send_long(message, "\n".join(lines), main_kb(lang))
     await database.clear_pending(uid, "waiting_topic", None)
+    return True
 
 
 async def cb_ocr_yes(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -488,17 +494,38 @@ async def cb_ocr_yes(update: Update, context: ContextTypes.DEFAULT_TYPE):
     async with get_lock(uid):
         lang = await database.get_language(uid)
         state, topic, pending_text, pending_kind = await database.get_confirm_data(uid)
-        if not pending_text:
-            await q.edit_message_text(t(lang, "err_ocr"), reply_markup=main_kb(lang))
-            return
+        if state != "confirm_ocr" or not pending_text:
+            return  # repeated or outdated button press
         if pending_kind == "topic":
             await database.clear_pending(uid, "waiting_essay", pending_text)
             await q.edit_message_text(t(lang, "topic_ok"), reply_markup=main_kb(lang))
-        else:
-            await database.clear_pending(uid, "waiting_topic", topic)
-            await q.edit_message_text(t(lang, "checking"), reply_markup=main_kb(lang))
-            wc = len(pending_text.split())
-            await evaluate_and_reply(q.message, uid, lang, topic or "", pending_text, wc, send_checking=False)
+            return
+        wc = len(pending_text.split())
+        if wc < 70:
+            # keep the text so that another page can still be added
+            await q.message.reply_text(t(lang, "too_short", n=wc), reply_markup=confirm_kb(lang, "essay"))
+            return
+        await q.edit_message_text(t(lang, "checking"), reply_markup=main_kb(lang))
+        ok = await evaluate_and_reply(q.message, uid, lang, topic or "", pending_text, wc, send_checking=False)
+        if not ok:
+            # the recognised text is still stored: offer a retry
+            await q.message.reply_text(
+                t(lang, "confirm_ocr", text=pending_text)[:4000],
+                reply_markup=confirm_kb(lang, "essay"),
+            )
+
+
+async def cb_ocr_more(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    uid = q.from_user.id
+    async with get_lock(uid):
+        lang = await database.get_language(uid)
+        state, topic, pending_text, pending_kind = await database.get_confirm_data(uid)
+        if state != "confirm_ocr" or not pending_text or pending_kind == "topic":
+            return
+        await database.set_pending(uid, "essay_more", pending_text)
+        await q.message.reply_text(t(lang, "send_more"), reply_markup=main_kb(lang))
 
 
 async def cb_ocr_no(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -508,7 +535,9 @@ async def cb_ocr_no(update: Update, context: ContextTypes.DEFAULT_TYPE):
     async with get_lock(uid):
         lang = await database.get_language(uid)
         state, topic, pending_text, pending_kind = await database.get_confirm_data(uid)
-        if pending_kind == "essay":
+        if state != "confirm_ocr":
+            return
+        if pending_kind != "topic":
             await database.clear_pending(uid, "waiting_essay", topic)
         else:
             await database.clear_pending(uid, "waiting_topic", None)
@@ -537,14 +566,22 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         txt = (update.message.text or "").strip()
 
         if txt == "❤️ Поддержать / Dəstək / Donate":
-            await show_donate(update, lang, edit=False)
+            await show_donate(update.message, lang)
             return
 
         state, topic = await database.get_state(uid)
 
+        previous, adding, kind = "", False, None
         if state == "confirm_ocr":
-            await update.message.reply_text(t(lang, "confirm_pending"), reply_markup=main_kb(lang))
-            return
+            _, _, pending_text, pending_kind = await database.get_confirm_data(uid)
+            kind = "topic" if pending_kind == "topic" else "essay"
+            state = "waiting_topic" if kind == "topic" else "waiting_essay"
+            group = update.message.media_group_id
+            # "Add a page" was pressed, or this is the next photo of the same album
+            adding = pending_kind == "essay_more" or bool(
+                kind == "essay" and group and group == context.user_data.get("group"))
+            if adding:
+                previous = pending_text or ""
 
         if state == "choose_lang" or not state:
             await update.message.reply_text(t(lang, "choose"), reply_markup=lang_kb())
@@ -554,13 +591,20 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not text:
             return
 
-        if from_ocr:
+        if adding:
+            text = f"{previous}\n{text}"
+        elif kind and not from_ocr:
+            # typed text replaces the unconfirmed photo
+            await database.clear_pending(uid, state, topic)
+
+        if from_ocr or adding:
             kind = "topic" if state == "waiting_topic" else "essay"
+            context.user_data["group"] = update.message.media_group_id
             await database.set_pending(uid, kind, text)
             await send_long(
                 update.message,
                 t(lang, "confirm_ocr", text=text),
-                confirm_kb(lang),
+                confirm_kb(lang, kind),
             )
             return
 
@@ -640,6 +684,7 @@ def main():
     app.add_handler(CallbackQueryHandler(cb_change, pattern="^change_lang$"))
     app.add_handler(CallbackQueryHandler(cb_donate, pattern="^donate$"))
     app.add_handler(CallbackQueryHandler(cb_ocr_yes, pattern="^ocr_yes$"))
+    app.add_handler(CallbackQueryHandler(cb_ocr_more, pattern="^ocr_more$"))
     app.add_handler(CallbackQueryHandler(cb_ocr_no, pattern="^ocr_no$"))
     app.add_handler(MessageHandler(
         filters.UpdateType.MESSAGE & (
